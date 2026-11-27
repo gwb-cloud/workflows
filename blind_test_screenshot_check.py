@@ -314,13 +314,53 @@ def save_state(state):
         json.dump(state, f, ensure_ascii=False, indent=2)
 
 
+# 图片魔数 → 格式名。Pillow 解不开的时候要先问一句"这到底是什么文件"，
+# 不能一律当成"坏图"报给验收人：
+#   2026-11-27 第一次把"解不开"报出去，59 处里 59 处集中在同一个人的 iPhone 列，
+#   这种分布不可能是文件各自损坏，只能是某个格式我们读不了。靠猜要么冤枉人、
+#   要么只能整类放过，所以这里按魔数把三种情况分开。
+_IMAGE_BRANDS = {"heic", "heix", "heim", "heis", "hevc", "hevx",
+                 "mif1", "msf1", "avif", "avis"}
+_VIDEO_BRANDS = {"isom", "iso2", "mp41", "mp42", "qt  ", "M4V ", "M4A ", "3gp4"}
+
+def sniff_format(raw):
+    """按文件头认格式，返回 (格式名, 是不是图片)。认不出来返回 (None, None)。
+    是不是图片这一位决定了责任归谁：图片=我们的解码能力不够，不是图片=人放错了。"""
+    if not raw or len(raw) < 12:
+        return None, None
+    if raw[:8] == b"\x89PNG\r\n\x1a\n":      return "PNG", True
+    if raw[:3] == b"\xff\xd8\xff":            return "JPEG", True
+    if raw[:4] in (b"GIF8",):                  return "GIF", True
+    if raw[:2] == b"BM":                       return "BMP", True
+    if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":          return "WEBP", True
+    if raw[:4] in (b"II*\x00", b"MM\x00*"):    return "TIFF", True
+    if raw[:4] == b"%PDF":                     return "PDF", False
+    if raw[4:8] == b"ftyp":
+        brand = raw[8:12].decode("latin-1")
+        if brand in _IMAGE_BRANDS:
+            return brand.upper().strip(), True      # HEIC/AVIF 这类：图片，但 Pillow 读不了
+        if brand in _VIDEO_BRANDS:
+            return "MP4/MOV", False                 # 改了扩展名的视频，这是真放错
+        return f"ftyp:{brand.strip()}", None
+    return None, None
+
+
+def broken_note(platform, at, fmt, ft):
+    """报告里那句话。认出格式就直说是什么，省得验收人点开看半天还以为是图裂了。"""
+    if fmt:
+        return f"{platform}｜{at}放的不是图片（文件其实是 {fmt}）[{short_id(ft)}]"
+    return f"{platform}｜{at}附件打不开，可能是残图 [{short_id(ft)}]"
+
+
 def download_image(token, file_token):
     """下载附件，返回 (宽高, 原始字节, 失败原因)。一张图只下一次，尺寸和视觉校验共用。
-    失败原因三选一：
-      None     成功
-      "fetch"  网络/接口没拿到 —— 瞬时问题，调用方不要报给验收人，下轮重试
-      "broken" 拿到字节但 Pillow 解不开 —— 文件本身不是有效图片，这是要报的真缺陷
-    这两种必须分开：混在一起要么漏报坏文件，要么网络一抖就冤枉人。"""
+    失败原因：
+      None                 成功
+      "fetch"              网络/接口没拿到 —— 瞬时问题，调用方不要报给验收人，下轮重试
+      "unsupported:<格式>"  是正经图片，但 Pillow 解不开（HEIC/AVIF 等）—— 我们的能力问题，不报
+      "broken:<格式>"       拿到字节但不是图片（改名的视频、PDF 等）—— 人放错了，要报
+      "broken"             连格式都认不出来 —— 大概是残图，也要报
+    这几种必须分开：混在一起要么漏报坏文件，要么网络一抖、遇上个 HEIC 就冤枉人。"""
     url = f"https://open.feishu.cn/open-apis/drive/v1/medias/{file_token}/download"
     try:
         resp = requests.get(url, headers={"Authorization": f"Bearer {token}"}, timeout=30)
@@ -333,10 +373,19 @@ def download_image(token, file_token):
         print(f"⚠️ 下载附件 {file_token} 失败（网络）：{e}")
         return None, None, "fetch"
     except Exception as e:
-        # 字节拿到了但 Pillow 解不开 = 这个文件本身就不是有效图片
-        # （改了扩展名的视频、下载到一半的残图等）。这是要报出来的真缺陷，
-        # 2026-11-27 之前这里 return 完就被调用方 `if not size: continue` 静默吞掉了。
-        print(f"⚠️ 附件 {file_token} 不是有效图片：{e}")
+        # 字节拿到了但 Pillow 解不开。先按魔数认一下是什么东西再决定报不报：
+        # 是图片（HEIC/AVIF）就是我们解码能力不够，报出去等于让人去改一张没问题的图；
+        # 不是图片（改名的视频、PDF）或者认都认不出来，才是真要报的缺陷。
+        # 2026-11-27 之前这里 return 完就被调用方 `if not size: continue` 静默吞掉了，
+        # 当天改成一律报出去，又马上在 59 处里撞上这个假阳性，于是有了下面这层分流。
+        fmt, is_image = sniff_format(resp.content)
+        if is_image:
+            print(f"⚠️ 附件 {file_token} 是 {fmt}，Pillow 读不了（不报，当没检查）：{e}")
+            return None, None, f"unsupported:{fmt}"
+        if fmt:
+            print(f"⚠️ 附件 {file_token} 其实是 {fmt}，不是图片：{e}")
+            return None, None, f"broken:{fmt}"
+        print(f"⚠️ 附件 {file_token} 格式认不出来，可能是残图：{e}")
         return None, None, "broken"
 
 
@@ -585,7 +634,12 @@ def main():
     sizes = state.get("sizes", {})
     ignored = state.get("ignored", {})
     vision_cache = state.get("vision", {})     # file_token → 模型判定，图不会变所以永久有效
-    broken = state.get("broken", {})           # file_token → 判定日期。解不开的文件记下来，别每轮重下
+    # file_token → 格式名（认不出来是空串）。放错的文件记下来，别每轮重下。
+    # 2026-11-27 这里存的是"判定日期"，换成格式名之后旧值（日期字符串）会被
+    # broken_note 当成格式印出来，所以那次换语义时顺手清空了一次缓存。
+    broken = state.get("broken", {})
+    # file_token → 格式名。我们解不了的格式（HEIC/AVIF），单独记，既不报也不重下
+    unsupported = state.get("unsupported", {})
 
     # 本次跑之前先处理加白/取消加白的输入
     all_tokens = sorted({t for t, *_ in to_check})
@@ -618,7 +672,8 @@ def main():
     downloaded = 0
     from_cache = 0
     ignored_hits = 0
-    broken_hits = 0        # 附件打不开，报出去
+    broken_hits = 0        # 附件不是图片，报出去
+    unsupported_hits = 0   # 格式我们读不了，不报
     fetch_failed = 0       # 网络没拿到，不报，只记日志
     budget_skipped = 0     # MAX_DOWNLOAD 用完没轮到，不报
     seen = set()
@@ -636,9 +691,13 @@ def main():
         # 要不要下载：尺寸没缓存，或者开了视觉但这张还没判过
         need_vision = use_vision and ft not in vision_cache and vision_called < MAX_VISION
         raw = None
+        if ft in unsupported:
+            # 格式我们读不了（HEIC 之类）。不是人的问题，当这张没检查过，也别重下
+            unsupported_hits += 1
+            continue
         if ft in broken:
             # 上次就判定过"打不开"，不用再下一遍白耗 MAX_DOWNLOAD 配额
-            wrong[group][owner].append(f"{platform}｜{at}附件打不开，可能不是有效图片 [{short_id(ft)}]")
+            wrong[group][owner].append(broken_note(platform, at, broken[ft], ft))
             broken_hits += 1
             continue
         if ft not in sizes or need_vision:
@@ -649,9 +708,14 @@ def main():
             downloaded += 1
             if fetched:
                 sizes[ft] = list(fetched)
-            elif err == "broken":
-                broken[ft] = now.strftime("%Y-%m-%d")
-                wrong[group][owner].append(f"{platform}｜{at}附件打不开，可能不是有效图片 [{short_id(ft)}]")
+            elif err and err.startswith("unsupported:"):
+                unsupported[ft] = err.split(":", 1)[1]
+                unsupported_hits += 1      # 我们读不了，不算到验收人头上
+                continue
+            elif err and err.startswith("broken"):
+                # 记下格式，缓存命中时报告措辞才能跟首次一致
+                broken[ft] = err.split(":", 1)[1] if ":" in err else ""
+                wrong[group][owner].append(broken_note(platform, at, broken[ft], ft))
                 broken_hits += 1
                 continue
             elif err == "fetch":
@@ -707,6 +771,7 @@ def main():
     state["ignored"] = ignored
     state["vision"] = vision_cache
     state["broken"] = broken
+    state["unsupported"] = unsupported
     state["last_run"] = now.strftime("%Y-%m-%d %H:%M")
     save_state(state)
 
@@ -716,6 +781,7 @@ def main():
     print(f"本次下载 {downloaded} 张 + 读缓存 {from_cache} 张"
           + (f"，跳过已加白 {ignored_hits} 处" if ignored_hits else "")
           + (f"，附件打不开 {broken_hits} 处（已报出）" if broken_hits else "")
+          + (f"，{unsupported_hits} 张是读不了的格式（不报，当没检查）" if unsupported_hits else "")
           + (f"，网络没取到 {fetch_failed} 张（不报，下轮重试）" if fetch_failed else ""))
     if budget_skipped:
         print(f"⚠️ MAX_DOWNLOAD={MAX_DOWNLOAD} 已用完，还有 {budget_skipped} 张没做尺寸检查。"
