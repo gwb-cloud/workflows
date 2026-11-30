@@ -405,9 +405,26 @@ def main():
         module_options = [{"name": o["name"]} for o in module_options]
         print(f"读取到二级模块选项快照 {len(module_options)} 个")
 
-        result_options = inherit_result_options(token, now)
-        new_table_id = create_table(token, target_table_name,
-                                    build_new_table_fields(module_options, result_options))
+        # 选项颜色继承只是"好看"，建表才是刚需。这段 2026-12-01 是第一次真实执行
+        # （11-30 的 dry run 走的是"M11 已存在"那条路，没碰到建表），所以**不能让它
+        # 把建表带崩**：读失败就退回只传名字，建表带着继承选项失败就再试一次默认选项。
+        # 建表一个月只能跑一次，宁可颜色不一致，也不能 12 月没有表。
+        try:
+            result_options = inherit_result_options(token, now)
+        except Exception as e:
+            print(f"⚠️ 读上月选项失败，退回默认（颜色交给飞书）：{e}")
+            result_options = RESULT_OPTIONS
+        try:
+            new_table_id = create_table(token, target_table_name,
+                                        build_new_table_fields(module_options, result_options))
+        except Exception as e:
+            if result_options is RESULT_OPTIONS:
+                raise
+            print(f"⚠️ 带继承选项建表失败：{e}")
+            print("   退回默认选项重试一次（颜色会跟上月不一致，建完手工调一下）")
+            result_options = RESULT_OPTIONS
+            new_table_id = create_table(token, target_table_name,
+                                        build_new_table_fields(module_options, result_options))
         print(f"已创建新表：{target_table_name}（table_id: {new_table_id}）")
 
     # ===== 第三步：读取用例库，按顺序循环分配，批量写入 =====
