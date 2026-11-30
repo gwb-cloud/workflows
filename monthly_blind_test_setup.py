@@ -44,29 +44,34 @@ FIELD_SOURCE_MODULE = "二级模块"
 RESULT_OPTIONS = [{"name": "待验收"}, {"name": "通过"}, {"name": "不通过"},
                   {"name": "不涉及或无此需求"}]
 
-# ===== 上月已有值的继承 =====
-# 每月重建表的时候，有两类格子重填一遍纯属浪费：
-#   1. ops 后台的用例：大部分人没有后台权限，根本验不了。能验的人上个月已经截过图，
-#      让图跟着走，省得这个月又卡在权限上。
-#   2. iPhone 的「不涉及或无此需求」：很多功能 iPhone 端本来就不会追齐 Mac，
-#      天然没有这条用例，这个判断下个月也不会变。
-# 所以建表时从上月验收表按用例 ID 把这两列带过来。
+# ===== 从用例库继承「这个端没有这条用例」=====
+# 每月重建表，有两类格子重填一遍纯属浪费：
+#   1. ops 后台的用例：大部分人没有后台权限，根本验不了。
+#   2. iPhone 的「无此需求」：很多功能 iPhone 端本来就不会追齐 Mac，天然没这条用例。
+# 这两类都是**跟版本无关的事实判断**，下个月也不会变，所以存在用例库里，
+# 每月建表时带过来，不用每个月重新填一遍。
 #
-# ⚠️ 带过来的源是**上月验收表**，不是用例库。2026-11-30 查过：用例库
-#    （tbl46z8GYP5HN1MJ）的「Mac是否通过」「iPhone是否通过」2000 行全空，
-#    「Mac 截图」只有 9 行有图，从那儿带等于什么都没带。有值的一直是当月验收表。
+# ⚠️ 事实判断的归宿是**用例库**，不是上月验收表（2026-11-30 定）。
+#    验收表是"这个月验得怎么样"，一个月一张、会被归档；用例库是"这条用例长什么样"，
+#    只有一份、长期有效。从上月表链式继承的话，错一次会一路传下去，
+#    而且每年 1 月还要跨年去找上一年的 M12。
+#    回填用例库那一步是人工用 CLI 做的，不在这个脚本里。
 CARRY_ENABLED = True
 
-# 上月表的列 → 本月表的列。列名两边都要去空格匹配（见 norm()）
-CARRY_ATTACHMENT = {"Mac截图": "Mac截图"}        # 附件：只带 Mac 截图
-CARRY_SELECT = {"iPhone验收结果": "iPhone验收结果"}   # 单选：只带 iPhone 结果
+# 用例库的列 → 本月表的列。两边的叫法不一样，这里是唯一的对应关系。
+CARRY_SELECT = {
+    "Mac是否通过": "Mac验收结果",
+    "iPhone是否通过": "iPhone验收结果",
+}
 
-# iPhone 结果里只有这些值才带过来。
-# ⚠️ 这里**故意不带「通过」**：把上月的「通过」抄过来，等于这个月 751 条
-#    iPhone 用例开局就是已验收，没人会再去点一遍，月度盲测对 iPhone 就失效了。
-#    「不涉及或无此需求」不一样——那是"这个端没这功能"的事实判断，下个月也不会变。
-#    要连「通过」一起带，把集合改成 None（表示不过滤），但先想清楚上面这句。
-CARRY_SELECT_VALUES = {"不涉及或无此需求"}
+# 用例库的值 → 本月表的值。**只带这里列出来的**，其他一律空着。
+# ⚠️ 两边的选项不是一套词：用例库是 是/否/未上线/无此需求，
+#    验收表是 通过/不通过/待验收/不涉及或无此需求。只有"没这条用例"这个判断
+#    跟版本无关、可以跨月带；「是」=这个版本验过了，带过来等于开局就算已验收，
+#    没人会再点一遍，月度盲测直接失效。所以这张表里**只有一行**。
+CARRY_VALUE_MAP = {
+    "无此需求": "不涉及或无此需求",
+}
 
 DRY_RUN = os.environ.get("DRY_RUN", "").strip().lower() == "true"
 
@@ -81,7 +86,8 @@ ROUND_MAC_SHOT = "第{n}次发版-Mac截图"
 ROUND_IPHONE_SHOT = "第{n}次发版-iPhone截图"
 
 
-def build_new_table_fields(module_options):
+def build_new_table_fields(module_options, result_options=None):
+    result_options = result_options or RESULT_OPTIONS
     fields = [
         {"field_name": "目标", "type": 1},          # 存用例库主键 ID，不是描述
         {"field_name": "目标描述", "type": 1},      # 描述原文
@@ -90,8 +96,8 @@ def build_new_table_fields(module_options):
             {"name": "是"}, {"name": "否"}
         ]}},
         {"field_name": "验收人", "type": 11},
-        {"field_name": "iPhone验收结果", "type": 3, "property": {"options": RESULT_OPTIONS}},
-        {"field_name": "Mac验收结果", "type": 3, "property": {"options": RESULT_OPTIONS}},
+        {"field_name": "iPhone验收结果", "type": 3, "property": {"options": result_options}},
+        {"field_name": "Mac验收结果", "type": 3, "property": {"options": result_options}},
         # 结果填了通过/不通过就必须配截图，校验见 blind_test_screenshot_check.py
         {"field_name": "iPhone截图", "type": 17},
         {"field_name": "Mac截图", "type": 17},
@@ -101,9 +107,9 @@ def build_new_table_fields(module_options):
     ]
     for n in range(1, PREBUILD_ROUNDS + 1):
         fields += [
-            {"field_name": ROUND_MAC_FIELD.format(n=n), "type": 3, "property": {"options": RESULT_OPTIONS}},
+            {"field_name": ROUND_MAC_FIELD.format(n=n), "type": 3, "property": {"options": result_options}},
             {"field_name": ROUND_MAC_SHOT.format(n=n), "type": 17},
-            {"field_name": ROUND_IPHONE_FIELD.format(n=n), "type": 3, "property": {"options": RESULT_OPTIONS}},
+            {"field_name": ROUND_IPHONE_FIELD.format(n=n), "type": 3, "property": {"options": result_options}},
             {"field_name": ROUND_IPHONE_SHOT.format(n=n), "type": 17},
         ]
     return fields
@@ -162,40 +168,42 @@ def prev_table_name(now):
     return f"M{12 if now.month == 1 else now.month - 1}验收表"
 
 
-def build_carry_index(token, now):
-    """读上月验收表，按用例 ID（「目标」列）建索引：id → 要带过来的字段。
-    对不上的（这个月新增的用例、上月被删的行）自然就带不到，不用特殊处理。"""
+def inherit_result_options(token, now):
+    """把上月表「Mac验收结果」的选项定义整份拿过来（连颜色一起），给本月表用。
+
+    ⚠️ 不要只传选项名让飞书自己配色。2026-11-30 对比过 M10 和 M11：
+         M10  不通过 Wathet / 待验收 Blue  · iPhone 不涉及 Orange
+         M11  不通过 Red    / 待验收 Gray  · iPhone 不涉及 Yellow
+       每张表颜色都不一样，看着就不像同一套表。更坑的是 M11 的 Mac 列里有**两个
+       「不通过」**（Red 和 Wathet），多半就是颜色漂移之后又被手工补了一个。
+       所以这里原封不动复制上月的 property，颜色不可能再漂。
+
+    同名的只留第一个：上月表要是已经有重复选项，别再传下去。
+    读不到就退回 RESULT_OPTIONS（只有名字，颜色交给飞书）——第一次建表没有上月表可参考。
+    """
     name = prev_table_name(now)
     table_id = find_table_by_name(token, name)
     if not table_id:
-        print(f"⚠️ 找不到上月表「{name}」，本月不继承任何值（不影响建表）")
-        return {}, name
-
-    records = get_all_records(token, table_id)
-    index, no_id = {}, 0
-    for r in records:
-        f = r["fields"]
-        nf = {norm(k): v for k, v in f.items()}
-        case_id = get_text_value(f, FIELD_SOURCE_TARGET).strip()
-        if not case_id:
-            no_id += 1          # 上月表里没填 ID 的行，对不上，只能跳过
+        print(f"⚠️ 找不到上月表「{name}」，选项颜色交给飞书自己定")
+        return RESULT_OPTIONS
+    for f in get_table_fields(token, table_id):
+        if f["field_name"] != "Mac验收结果":
             continue
-        carried = {}
-        for src, dst in CARRY_ATTACHMENT.items():
-            atts = nf.get(norm(src)) or []
-            tokens = [{"file_token": a["file_token"]} for a in atts
-                      if isinstance(a, dict) and a.get("file_token")]
-            if tokens:
-                carried[dst] = tokens
-        for src, dst in CARRY_SELECT.items():
-            val = get_select_value(nf, norm(src)).strip()
-            if val and (CARRY_SELECT_VALUES is None or val in CARRY_SELECT_VALUES):
-                carried[dst] = val
-        if carried:
-            index[case_id] = carried
-    print(f"上月表「{name}」读到 {len(records)} 行，其中 {len(index)} 行有值可继承"
-          + (f"（{no_id} 行没填「{FIELD_SOURCE_TARGET}」，对不上，跳过）" if no_id else ""))
-    return index, name
+        options = f.get("property", {}).get("options") or []
+        seen, kept, dup = set(), [], []
+        for o in options:
+            if o["name"] in seen:
+                dup.append(o["name"])
+                continue
+            seen.add(o["name"])
+            kept.append({k: v for k, v in o.items() if k != "id"})   # id 不能跨表带
+        if dup:
+            print(f"⚠️ 上月表「{name}」的 Mac验收结果 有重复选项 {dup}，本月只保留第一个")
+        if kept:
+            print(f"沿用「{name}」的选项定义（含颜色）：{[o['name'] for o in kept]}")
+            return kept
+    print(f"⚠️ 上月表「{name}」里没读到 Mac验收结果 的选项，退回默认")
+    return RESULT_OPTIONS
 
 
 def get_person_name(fields, field_name):
@@ -309,41 +317,17 @@ def create_table(token, table_name, fields, app_token=BASE_APP_TOKEN):
     return data["data"]["table_id"]
 
 
-def strip_attachments(chunk):
-    """把附件字段摘掉，用于继承失败时的降级重试。"""
-    out = []
-    for r in chunk:
-        out.append({k: v for k, v in r.items() if k not in CARRY_ATTACHMENT.values()})
-    return out
-
-
 def batch_create_records(token, table_id, records, app_token=BASE_APP_TOKEN, chunk_size=500):
     headers = {"Authorization": f"Bearer {token}"}
     url = f"https://open.feishu.cn/open-apis/bitable/v1/apps/{app_token}/tables/{table_id}/records/batch_create"
-    dropped = 0
     for i in range(0, len(records), chunk_size):
         chunk = records[i:i + chunk_size]
         resp = requests.post(url, headers=headers,
                              json={"records": [{"fields": r} for r in chunk]}, timeout=30)
         data = resp.json()
         if data.get("code") != 0:
-            # 最可能的原因是跨表复用 file_token 不被接受。
-            # 建表这件事一个月只能干一次，绝不能因为"截图没带过来"就整个失败、
-            # 留下一张半成品表，所以这里降级重试一次：把附件摘掉，用例照样建全。
-            print(f"⚠️ 带附件写入失败（第{i}条起）：{data}")
-            print("   降级重试：这一批不带附件")
-            resp = requests.post(url, headers=headers,
-                                 json={"records": [{"fields": r} for r in strip_attachments(chunk)]},
-                                 timeout=30)
-            data = resp.json()
-            if data.get("code") != 0:
-                raise RuntimeError(f"批量写入失败（第{i}条起，已去掉附件仍失败）：{data}")
-            dropped += len(chunk)
+            raise RuntimeError(f"批量写入失败（第{i}条起）：{data}")
         print(f"已写入 {min(i + chunk_size, len(records))}/{len(records)} 条")
-    if dropped:
-        print(f"⚠️ 其中 {dropped} 条是去掉附件后才写进去的，Mac 截图没能继承。"
-              f"跨表复用 file_token 这条路走不通，要带图就得改成下载再上传")
-
 
 def main():
     token = get_tenant_token()
@@ -421,20 +405,19 @@ def main():
         module_options = [{"name": o["name"]} for o in module_options]
         print(f"读取到二级模块选项快照 {len(module_options)} 个")
 
-        new_table_id = create_table(token, target_table_name, build_new_table_fields(module_options))
+        result_options = inherit_result_options(token, now)
+        new_table_id = create_table(token, target_table_name,
+                                    build_new_table_fields(module_options, result_options))
         print(f"已创建新表：{target_table_name}（table_id: {new_table_id}）")
 
     # ===== 第三步：读取用例库，按顺序循环分配，批量写入 =====
     source_records = get_all_records(token, SOURCE_TABLE_ID)
     print(f"用例库共 {len(source_records)} 条")
 
-    carry_index, carry_from = ({}, None)
-    if CARRY_ENABLED:
-        carry_index, carry_from = build_carry_index(token, now)
-
     records_to_insert = []
     missing_id = []
     carried_stat = collections.Counter()
+    skipped_stat = collections.Counter()   # 用例库里有值但故意不带的（主要是「是」）
     for i, r in enumerate(source_records):
         fields = r["fields"]
         target = get_text_value(fields, FIELD_SOURCE_TARGET)
@@ -449,10 +432,17 @@ def main():
             "二级模块": module,
             "验收人": name_to_field_value[owner_name],
         }
-        # 上月已有的值跟着用例 ID 走。建表时一次写进去，不用建完再 update 一遍
-        for dst, val in carry_index.get(case_id.strip(), {}).items():
-            row[dst] = val
-            carried_stat[dst] += 1
+        # 用例库里记着的事实判断跟着用例走。用例库的记录本来就在手上，
+        # 不用再发一次请求，也不用建完表再 update 一遍。
+        if CARRY_ENABLED:
+            for src_col, dst_col in CARRY_SELECT.items():
+                raw = get_select_value(fields, src_col).strip()
+                mapped = CARRY_VALUE_MAP.get(raw)
+                if mapped:
+                    row[dst_col] = mapped
+                    carried_stat[dst_col] += 1
+                elif raw:
+                    skipped_stat[raw] += 1
         records_to_insert.append(row)
     if missing_id:
         # 没 ID 的用例建出来就是断链的，宁可停下让人先去补，也不要默默写进去
@@ -462,10 +452,13 @@ def main():
 
     if CARRY_ENABLED:
         if carried_stat:
-            print("从上月表继承：" + "、".join(f"{k} {v} 行" for k, v in carried_stat.items()))
+            print("从用例库继承：" + "、".join(f"{k} {v} 行" for k, v in carried_stat.items()))
         else:
-            print(f"⚠️ 没有继承到任何值（源：{carry_from}）。"
-                  f"要么列名对不上，要么 ID 对不上，建表前先看一眼")
+            print("⚠️ 没有从用例库继承到任何值。用例库的 "
+                  f"{list(CARRY_SELECT)} 可能还是空的——回填那一步是人工做的，先确认做过了")
+        if skipped_stat:
+            print("用例库里有值但没带（只带 " + "/".join(CARRY_VALUE_MAP) + "）："
+                  + "、".join(f"{k} {v} 处" for k, v in skipped_stat.most_common()))
 
     if DRY_RUN:
         print("\n== DRY RUN ==（不写入任何记录）")
