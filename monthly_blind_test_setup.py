@@ -51,6 +51,10 @@ RESULT_OPTIONS = [{"name": "待验收"}, {"name": "通过"}, {"name": "不通过
 # 要补进去，否则继承值写进去时飞书会自己新建选项、自己配色。
 REQUIRED_OPTION_NAMES = [o["name"] for o in RESULT_OPTIONS]
 
+# 用例库里"已知的、故意不带"的值。出现这之外的值说明选项又被改过了，
+# 得有人去同步 CARRY_VALUE_MAP，所以要喊出来而不是悄悄跳过。
+CARRY_VALUE_MAP_KNOWN = {"通过", "不通过", "待验收"}
+
 # ===== 从用例库继承「这个端没有这条用例」=====
 # 每月重建表，有两类格子重填一遍纯属浪费：
 #   1. ops 后台的用例：大部分人没有后台权限，根本验不了。
@@ -72,13 +76,20 @@ CARRY_SELECT = {
 }
 
 # 用例库的值 → 本月表的值。**只带这里列出来的**，其他一律空着。
-# ⚠️ 两边的选项不是一套词：用例库是 是/否/未上线/无此需求，
-#    验收表是 通过/不通过/待验收/不涉及或无此需求。只有"没这条用例"这个判断
-#    跟版本无关、可以跨月带；「是」=这个版本验过了，带过来等于开局就算已验收，
-#    没人会再点一遍，月度盲测直接失效。所以这张表里**只有一行**。
+#
+# 2026-11-30 用例库的选项被手工改成跟验收表同一套词了
+# （是→通过、否→不通过、无此需求→不涉及或无此需求，未上线删掉），
+# 所以现在左右两边同名。**但这张表不能因此省掉**——它的作用不是改名，
+# 是「哪些值可以跨月带」的白名单：
+#   「通过」「不通过」= 这个版本验过了，带过来等于当月开局就算已验收，
+#   没人会再点一遍，月度盲测直接失效。这两个必须留在白名单外面。
+#
+# ⚠️ 改用例库的选项名就会打断这张表。改完**一定要同步这里的键**，
+#    否则建表时静默少带一批值、不报错——11-30 那次改名就正好踩中：
+#    键还写着「无此需求」，而用例库里已经没有这个选项，772 条「不涉及」差点全丢。
 CARRY_VALUE_MAP = {
-    "无此需求": "不涉及或无此需求",   # 这个端没这功能
-    "免验收": "免验收",              # 有这条用例，但不要求验（ops 后台）
+    "不涉及或无此需求": "不涉及或无此需求",   # 这个端没这功能
+    "免验收": "免验收",                     # 有这条用例，但不要求验（ops 后台）
 }
 
 DRY_RUN = os.environ.get("DRY_RUN", "").strip().lower() == "true"
@@ -488,7 +499,8 @@ def main():
     records_to_insert = []
     missing_id = []
     carried_stat = collections.Counter()
-    skipped_stat = collections.Counter()   # 用例库里有值但故意不带的（主要是「是」）
+    skipped_stat = collections.Counter()   # 用例库里有值但故意不带的（主要是「通过」）
+    unknown_values = collections.Counter() # 既不在白名单、也不在"已知故意不带"里的值
     for i, r in enumerate(source_records):
         fields = r["fields"]
         target = get_text_value(fields, FIELD_SOURCE_TARGET)
@@ -514,6 +526,8 @@ def main():
                     carried_stat[dst_col] += 1
                 elif raw:
                     skipped_stat[raw] += 1
+                    if raw not in CARRY_VALUE_MAP_KNOWN:
+                        unknown_values[raw] += 1
         records_to_insert.append(row)
     if missing_id:
         # 没 ID 的用例建出来就是断链的，宁可停下让人先去补，也不要默默写进去
@@ -530,6 +544,11 @@ def main():
         if skipped_stat:
             print("用例库里有值但没带（只带 " + "/".join(CARRY_VALUE_MAP) + "）："
                   + "、".join(f"{k} {v} 处" for k, v in skipped_stat.most_common()))
+        if unknown_values:
+            print("⚠️ 用例库里出现了没见过的值："
+                  + "、".join(f"「{k}」{v} 处" for k, v in unknown_values.most_common())
+                  + "。选项大概又被改过了，确认要不要带：要带就加进 CARRY_VALUE_MAP，"
+                    "不带就加进 CARRY_VALUE_MAP_KNOWN，别留着每月刷这行")
 
     if DRY_RUN:
         print("\n== DRY RUN ==（不写入任何记录）")
