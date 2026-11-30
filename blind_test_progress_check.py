@@ -67,6 +67,13 @@ FIELD_TAG = "本次抽检版本号"
 # 所以只要结果字段非空就算这一端已验收，只有空值和"待验收"算没做
 RESULT_PENDING_VALUES = {"", "待验收"}
 
+# 「免验收」= 有这条用例，但这个月不要求验（主要是 ops 后台：大部分人没权限验不了）。
+# 不在 RESULT_PENDING_VALUES 里，所以**天然算已完成**——这是对的，不然 ops 那几百条
+# 会变成永远补不上的死账，把总验收水位一直压着。
+# 但正因为算进了分子，必须单独播报出来，否则"完成 N/M"里混着一批根本没人看过的格子，
+# 悄悄就变成永久豁免了（2026-11-30 加）。
+RESULT_EXEMPT = "免验收"
+
 
 def get_tenant_token():
     resp = requests.post(
@@ -303,6 +310,16 @@ def main():
         delta_text = f"，今日新增{delta}" if delta is not None else ""
         flag = f" 🚨落后预期{expected_pct - actual_pct:.1f}pt" if actual_pct < expected_pct else " ✅达标"
         lines.append(f"- {name}：完成 {done}/{total}（{actual_pct:.1f}%{delta_text}）{flag}")
+
+    # 免验收单独一行，两端分开写。混在完成度里看不出来有多少格子是没人看过的。
+    exempt_mac = sum(1 for r in records
+                     if get_select_value(r["fields"], FIELD_MAC_RESULT).strip() == RESULT_EXEMPT)
+    exempt_iphone = sum(1 for r in records
+                        if get_select_value(r["fields"], FIELD_IPHONE_RESULT).strip() == RESULT_EXEMPT)
+    if exempt_mac or exempt_iphone:
+        pct = (exempt_mac + exempt_iphone) / (total * 2) * 100 if total else 0
+        lines.append(f"🪪 其中免验收：Mac {exempt_mac} 处、iPhone {exempt_iphone} 处"
+                     f"（占全部待办 {pct:.1f}%，已计入上面的完成数）")
 
     lines.append(f"🐞 已验证中发现问题：{issue_count} 条")
 

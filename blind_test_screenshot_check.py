@@ -2,7 +2,7 @@
 """
 盲测截图校验脚本
 规则：某一端的验收结果填了「通过」或「不通过」，就必须在对应的截图列放图；
-「待验收」「不涉及或无此需求」和空值不需要。
+「待验收」「不涉及或无此需求」「免验收」和空值不需要。
 
 检查两类问题，按验收人汇总并 @ 到人：
 1. 漏填截图：结果填了但截图列是空的
@@ -98,7 +98,8 @@ BASE_PAIRS = [
 ROUND_RESULT = {"Mac": "第{n}次发版-Mac结果", "iPhone": "第{n}次发版-iPhone结果"}
 ROUND_SHOT = {"Mac": "第{n}次发版-Mac截图", "iPhone": "第{n}次发版-iPhone截图"}
 
-# 填了这两个值就必须有截图；其余（空、待验收、不涉及或无此需求）不要求
+# 填了这两个值就必须有截图；其余（空、待验收、不涉及或无此需求、免验收）不要求。
+# 这里是**白名单**，所以 2026-11-30 加「免验收」选项时这行不用动——新值天然不催图。
 RESULT_NEED_SHOT = {"通过", "不通过"}
 
 # 同一张图出现在几行以上算重复粘贴
@@ -823,7 +824,7 @@ def main():
                 if beehive_id(owner):
                     at_names.append(owner)
 
-        lines.append("\n规则：结果填了「通过」或「不通过」就要配截图；「待验收」「不涉及或无此需求」不用。")
+        lines.append("\n规则：结果填了「通过」或「不通过」就要配截图；「待验收」「不涉及或无此需求」「免验收」不用。")
         lines.append(f"{table_name}：{table_url(table_id)}")
         if wrong_total:
             lines.append("截图确认没问题的，拿后面那个 [编号] 去 Actions 手动触发本流程、填进 ignore，以后不再报。")
@@ -868,7 +869,7 @@ def main():
                 if wrong_total > shown:
                     lines.append(f"· …另有 {wrong_total - shown} 处")
             lines.append("\n规则：结果填了「通过」或「不通过」就要配截图；"
-                         "「待验收」「不涉及或无此需求」不用。")
+                         "「待验收」「不涉及或无此需求」「免验收」不用。")
             lines.append(f"{table_name}：{table_url(table_id)}")
             if wrong_total:
                 lines.append("截图确认没问题的，拿后面那个 [编号] 去 Actions "

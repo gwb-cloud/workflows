@@ -41,8 +41,15 @@ FIELD_SOURCE_MODULE = "二级模块"
 # 如果建表报错提示字段类型不对，多半是这几个编号需要按报错信息调整
 # "二级模块"的具体选项列表是运行时从原始目标表动态读取的，见 build_new_table_fields()
 
+# 当月表结果列的选项。「免验收」= 有这条用例、但不要求这个月验（主要是 ops 后台，
+# 大部分人没权限验不了）。跟「不涉及或无此需求」是两件事：后者是这个端没这功能。
+# 颜色 Purple/Lighter，跟用例库里那两列保持一致（2026-11-30 在用例库也加了这个选项）。
 RESULT_OPTIONS = [{"name": "待验收"}, {"name": "通过"}, {"name": "不通过"},
-                  {"name": "不涉及或无此需求"}]
+                  {"name": "不涉及或无此需求"}, {"name": "免验收"}]
+
+# 建表时必须存在的选项名。上月表里没有的（比如 M11 就没有「免验收」）
+# 要补进去，否则继承值写进去时飞书会自己新建选项、自己配色。
+REQUIRED_OPTION_NAMES = [o["name"] for o in RESULT_OPTIONS]
 
 # ===== 从用例库继承「这个端没有这条用例」=====
 # 每月重建表，有两类格子重填一遍纯属浪费：
@@ -70,7 +77,8 @@ CARRY_SELECT = {
 #    跟版本无关、可以跨月带；「是」=这个版本验过了，带过来等于开局就算已验收，
 #    没人会再点一遍，月度盲测直接失效。所以这张表里**只有一行**。
 CARRY_VALUE_MAP = {
-    "无此需求": "不涉及或无此需求",
+    "无此需求": "不涉及或无此需求",   # 这个端没这功能
+    "免验收": "免验收",              # 有这条用例，但不要求验（ops 后台）
 }
 
 DRY_RUN = os.environ.get("DRY_RUN", "").strip().lower() == "true"
@@ -168,6 +176,28 @@ def prev_table_name(now):
     return f"M{12 if now.month == 1 else now.month - 1}验收表"
 
 
+def source_option_colors(token):
+    """从用例库的 Mac是否通过/iPhone是否通过 里读出选项名 → color。
+
+    为什么要读：上月表里没有的选项（比如「免验收」，M11 就没有）如果只传名字，
+    飞书会自己配色，当月表和用例库就成了两种颜色。用例库 2026-11-30 加「免验收」时
+    定的是 Purple/Lighter，这里把那个 color 原样取过来，两边就一致了。
+    走的是跟建表同一套 bitable/v1 接口，color 的编码方式天生对得上——
+    不要去 base/v3 读 hue/lightness 再自己换算，两套编码不通。
+    """
+    colors = {}
+    try:
+        for f in get_table_fields(token, SOURCE_TABLE_ID):
+            if f["field_name"] not in CARRY_SELECT:
+                continue
+            for o in f.get("property", {}).get("options") or []:
+                if "color" in o:
+                    colors.setdefault(o["name"], o["color"])
+    except Exception as e:
+        print(f"⚠️ 读用例库选项颜色失败，补上的选项让飞书自己配色：{e}")
+    return colors
+
+
 def inherit_result_options(token, now):
     """把上月表「Mac验收结果」的选项定义整份拿过来（连颜色一起），给本月表用。
 
@@ -199,6 +229,30 @@ def inherit_result_options(token, now):
             kept.append({k: v for k, v in o.items() if k != "id"})   # id 不能跨表带
         if dup:
             print(f"⚠️ 上月表「{name}」的 Mac验收结果 有重复选项 {dup}，本月只保留第一个")
+        # 上月表里没有的选项要补上。M11 就没有「免验收」（2026-11-30 才加的），
+        # 不补的话继承值写进去时飞书会自己建选项、自己配色，又回到颜色漂移的老路。
+        have = {o["name"] for o in kept}
+        added = [dict(o) for o in RESULT_OPTIONS if o["name"] not in have]
+        if added:
+            # 用例库里有同名选项的，把颜色一起带过来，别让飞书自己配
+            src_colors = source_option_colors(token)
+            for o in added:
+                mapped = CARRY_VALUE_MAP.get(o["name"], o["name"])
+                for key in (o["name"], mapped):
+                    # 用例库那边叫「免验收」，映射后在当月表也叫「免验收」，两边都查一下
+                    if key in src_colors:
+                        o["color"] = src_colors[key]
+                        break
+                else:
+                    # 反向找：当月表的「不涉及或无此需求」在用例库里叫「无此需求」
+                    for src_name, dst_name in CARRY_VALUE_MAP.items():
+                        if dst_name == o["name"] and src_name in src_colors:
+                            o["color"] = src_colors[src_name]
+                            break
+            got = [f"{o['name']}{'(沿用用例库配色)' if 'color' in o else '(飞书自配)'}"
+                   for o in added]
+            print(f"上月表「{name}」没有这些选项，补上：{got}")
+            kept += added
         if kept:
             print(f"沿用「{name}」的选项定义（含颜色）：{[o['name'] for o in kept]}")
             return kept
