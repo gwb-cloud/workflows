@@ -20,6 +20,7 @@ import os
 import time
 from collections import Counter, defaultdict
 from datetime import datetime, timezone, timedelta
+from blind_test_registry import month_table
 
 BEIJING_TZ = timezone(timedelta(hours=8))
 
@@ -32,7 +33,9 @@ NODE_TABLE_ID = "tblSDaRAkltfVtx6"
 FIELD_NODE_VERSION = "版本号"
 FIELD_NODE_RELEASE_DATE = "版本发布日期"
 
-BLIND_TEST_APP_TOKEN = "FnFab3FDKa0JU6sqa19cDVpHnM7"
+# 当月验收表所在的 Base，2026-12 起一个月一个，运行时从索引表取（见 blind_test_registry.py）。
+# 不要再写死 token；main() 里 month_table() 赋值之后，下面的调用点照常用这个名字。
+BLIND_TEST_APP_TOKEN = None
 FIELD_TAG = "本次抽检版本号"
 FIELD_MAC_RESULT = "Mac验收结果"
 FIELD_IPHONE_RESULT = "iPhone验收结果"
@@ -222,6 +225,7 @@ def get_month_releases(token, year, month):
 
 
 def main():
+    global BLIND_TEST_APP_TOKEN
     now = datetime.now(BEIJING_TZ)
     if TARGET_MONTH:
         year, month = (int(x) for x in TARGET_MONTH.split("-")[:2])
@@ -231,9 +235,9 @@ def main():
     token = get_tenant_token()
 
     table_name = f"M{month}验收表"
-    table_id = find_table_by_name(token, BLIND_TEST_APP_TOKEN, table_name)
+    BLIND_TEST_APP_TOKEN, table_id = month_table(token, year, month)
     if not table_id:
-        raise RuntimeError(f"没找到 {table_name}")
+        raise RuntimeError(f"没找到 {table_name}：月度验收表索引里没登记 {year}-{month:02d}，老 Base 里也没有")
     print(f"目标表：{table_name}（{table_id}），处理月份 {year}-{month:02d}")
 
     rounds = get_month_releases(token, year, month)

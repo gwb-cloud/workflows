@@ -26,6 +26,7 @@ import time
 import base64
 from collections import defaultdict
 from datetime import datetime, timezone, timedelta
+from blind_test_registry import month_table
 
 from beehive_people import PERSON_BEEHIVE_ID, NAME_ALIAS, beehive_id, mention, beehive_send
 
@@ -37,7 +38,9 @@ FEISHU_APP_ID = os.environ["FEISHU_APP_ID_CLI"]
 FEISHU_APP_SECRET = os.environ["FEISHU_APP_SECRET_CLI"]
 BEEHIVE_WEBHOOK = os.environ.get("BEEHIVE_WEBHOOK", "")
 
-BLIND_TEST_APP_TOKEN = "FnFab3FDKa0JU6sqa19cDVpHnM7"
+# 当月验收表所在的 Base，2026-12 起一个月一个，运行时从索引表取（见 blind_test_registry.py）。
+# 不要再写死 token；main() 里 month_table() 赋值之后，下面的调用点照常用这个名字。
+BLIND_TEST_APP_TOKEN = None
 
 # 节点更新总表：用来算"本月第几次发版"，跟 blind_test_tagging.py 一致
 NODE_APP_TOKEN = "IC7ObBQ2ya2H4FsqT3ocPreYned"
@@ -69,13 +72,11 @@ def parse_groups(raw):
 # DM=false：回到老行为，每个分组在群里发一条完整明细。
 # 蜂巢暂时没有私信能力，所以私信走飞书；群消息还是走蜂巢。
 SEND_DM = os.environ.get("DM", "true").strip().lower() != "false"
-BASE_URL = f"https://pcnpuds47gj5.feishu.cn/base/{BLIND_TEST_APP_TOKEN}"
-
-
 def table_url(table_id):
-    """直接定位到当月那张表。table_id 是按 M{月}验收表 查出来的，
-    所以 12 月会自动指到 M12验收表，不用改代码"""
-    return f"{BASE_URL}?table={table_id}"
+    """直接定位到当月那张表。Base 和 table_id 都是运行时从索引表查的。
+    ⚠️ 以前这里是导入时拼好的 BASE_URL 常量——Base 改成运行时取之后，
+       导入那一刻 token 还是 None，链接会变成 /base/None。所以必须调用时再拼。"""
+    return f"https://pcnpuds47gj5.feishu.cn/base/{BLIND_TEST_APP_TOKEN}?table={table_id}"
 
 FIELD_OWNER = "验收人"
 FIELD_CASE_ID = "目标"      # 存的是用例库主键 ID，不是描述；描述在「目标描述」列
@@ -546,6 +547,7 @@ def build_pairs(field_names, only_round=None):
 
 
 def main():
+    global BLIND_TEST_APP_TOKEN
     now = datetime.now(BEIJING_TZ)
     if now.weekday() not in (0, 2, 4) and not FORCE_SEND:
         print(f"今天（北京时间 {now:%Y-%m-%d}）不是周一/三/五，跳过。手动触发传 force_send=true 可强制执行")
@@ -553,7 +555,7 @@ def main():
 
     token = get_tenant_token()
     table_name = f"M{now.month}验收表"
-    table_id = find_table_by_name(token, BLIND_TEST_APP_TOKEN, table_name)
+    BLIND_TEST_APP_TOKEN, table_id = month_table(token, now.year, now.month)
     if not table_id:
         raise RuntimeError(f"没找到 {table_name}")
 

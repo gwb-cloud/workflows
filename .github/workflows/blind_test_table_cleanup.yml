@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       table_name:
-        description: '要清理的表名，留空则默认当月（例 M10验收表）'
+        description: '要对账的月份，留空=当月。填 2026-12 或 M12验收表'
         required: false
         default: ''
       confirm:

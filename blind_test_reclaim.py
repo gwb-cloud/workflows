@@ -15,7 +15,8 @@ import json, os, subprocess, sys, argparse
 from collections import defaultdict, Counter
 
 SCRATCH = os.environ.get("SCRATCH", "").rstrip("/")
-BASE, TABLE = "FnFab3FDKa0JU6sqa19cDVpHnM7", "tbl3IPfexzxT1sbM"
+# 2026-12 起一个月一个 Base，不再写死。当月的 base/table 去用例库 Base 的「月度验收表索引」里查。
+BASE = TABLE = None
 DONE = {"通过", "不通过", "不涉及或无此需求"}
 MAXW = 300
 
@@ -39,6 +40,8 @@ def main():
     ap.add_argument("--leaver", required=True, help="离职的人（验收人字段里的姓名）")
     ap.add_argument("--data", required=True, help="全量 ndjson 路径")
     ap.add_argument("--confirm", default="no")
+    ap.add_argument("--base", required=True, help="当月 Base token（月度验收表索引里查）")
+    ap.add_argument("--table", required=True, help="当月验收表 table_id（同上）")
     a = ap.parse_args()
 
     rows = [json.loads(l) for l in open(a.data)]
@@ -114,7 +117,7 @@ def main():
         json.dump({"update_records": chunk}, open(os.path.join(out_dir, fn), "w"),
                   ensure_ascii=False)
         res = subprocess.run(["lark-cli", "base", "+record-batch-update",
-                              "--base-token", BASE, "--table-id", TABLE, "--json", "@" + fn],
+                              "--base-token", a.base, "--table-id", a.table, "--json", "@" + fn],
                              capture_output=True, text=True, cwd=out_dir)
         ok = '"ok": true' in res.stdout
         print(f"  批次 {i//200+1}: {len(chunk)} 行 → "

@@ -22,6 +22,7 @@ import random
 import time
 from collections import defaultdict
 from datetime import datetime, timezone, timedelta
+from blind_test_registry import month_table
 
 BEIJING_TZ = timezone(timedelta(hours=8))
 
@@ -43,7 +44,9 @@ FIELD_PLATFORM = "端"
 SKIP_PLATFORM_VALUES = {"其他"}
 
 # 盲测用例库所在文档
-BLIND_TEST_APP_TOKEN = "FnFab3FDKa0JU6sqa19cDVpHnM7"
+# 当月验收表所在的 Base，2026-12 起一个月一个，运行时从索引表取（见 blind_test_registry.py）。
+# 不要再写死 token；main() 里 month_table() 赋值之后，下面的调用点照常用这个名字。
+BLIND_TEST_APP_TOKEN = None
 FIELD_MODULE = "二级模块"
 FIELD_TAG = "本次抽检版本号"
 
@@ -350,6 +353,7 @@ def get_existing_tags(fields, field_type):
 
 
 def main():
+    global BLIND_TEST_APP_TOKEN
     now = datetime.now(BEIJING_TZ)
     if now.weekday() >= 5 and not FORCE_RUN and not TARGET_DATE_STR:
         print(f"今天是{'周六' if now.weekday() == 5 else '周日'}（北京时间 {now:%Y-%m-%d}），跳过打标。"
@@ -386,7 +390,7 @@ def main():
           f"上一次发布：{prev_release_date or '无'}")
 
     target_table_name = f"M{now.month}验收表"
-    blind_table_id = find_table_by_name(token, BLIND_TEST_APP_TOKEN, target_table_name)
+    BLIND_TEST_APP_TOKEN, blind_table_id = month_table(token, now.year, now.month)
     if not blind_table_id:
         raise RuntimeError(f"没找到 {target_table_name}，请确认本月验收表已经建好")
 

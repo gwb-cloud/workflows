@@ -25,7 +25,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - 用 GitHub Actions 定时任务替代飞书多维表格原生自动化（飞书自动化有月度执行次数上限，且不支持复杂逻辑）。
 - 纯 Python + `requests`，直接调飞书开放平台 API（读写多维表格）和蜂巢群机器人 webhook（发通知），无 SDK。
 - **一个功能 = 一个 `.py` + 一个 `.github/workflows/*.yml`**，cron 定时 + `workflow_dispatch`。新增功能延续这个模式。
-- **没有共享模块，公共代码是逐个脚本复制粘贴的**：`get_tenant_token`、`get_all_records`（分页）、`parse_date`、`get_select_value`/`get_text_value`/`get_person_name`、`send_to_beehive`。改其中任何一个的行为时，要 grep 全仓库同步修改。特别是：
+- **共享模块只有两个**：`beehive_people.py`（蜂巢 @ 名单）和 `blind_test_registry.py`（盲测的 Base/表定位 + `api()` 重试封装，2026-12-01 加）。**其余公共代码仍是逐个脚本复制粘贴的**：`get_tenant_token`、`get_all_records`（分页）、`parse_date`、`get_select_value`/`get_text_value`/`get_person_name`、`send_to_beehive`。改其中任何一个的行为时，要 grep 全仓库同步修改。特别是：
   - `PERSON_BEEHIVE_ID` / 人员 ID 在 `check_and_notify.py`、`release_acceptance_summary.py`、`diagnose_at_users.py` 三处各有一份
   - 发布日期相关的 `get_releases` / `find_next_release_date` / `find_previous_release_date` / `belongs_to_release` 在 `release_acceptance_summary.py` 和 `blind_test_tagging.py` 各有一份，**两份必须保持一致**，否则两边算出的"本次发布"会不同
 ### 省调用次数的三条约定（飞书接口有调用次数上限）
@@ -51,7 +51,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 1. **项目1 - 验收重要节点通知**：`check_and_notify.py`，读节点更新总表，只看发布日期在最近 7 天内的版本，检查 T+0（P0 确认、ForBud 三端更新）/ T+1（盲测用例录入、帮助文档）事项。未完成的提醒**同时发到验收群和产品群**并 @ 负责人；超期 ≥ `ESCALATION_DAYS`(2) 天的再往产品群额外发一条黑榜预警。负责人来自 `ITEM_OWNERS`，其 key 必须与 `problems.append()` 里的文案逐字一致，改文案要同步改 key。
 2. **项目2 - 上线验收流程 workflow 化**，两条线：
    - 发布验收总览：`release_acceptance_summary.py`
-   - 月度盲测三件套，按顺序形成数据流水线（都在盲测 base 里，按表名 `M{月份}验收表` 定位）：
+   - 月度盲测三件套，按顺序形成数据流水线（**2026-12 起一个月一个 Base，当月是哪个 Base/表查「月度验收表索引」**，见下文「一个月一个 Base」）：
      `monthly_blind_test_setup.py`（每月1日建表 + 分配验收人）→ `blind_test_tagging.py`（每天给命中下一次发布的用例打版本号标记）→ `blind_test_progress_check.py`（每天晚上读结果统计进度）
 3. **项目3 - 红黑榜**：`weekly_redblack.py`，每周一汇总本自然月红黑榜次数（纯文本，不 @）。
 
@@ -62,10 +62,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | `check_and_notify.py` | 每天10点 | 见项目1。消息末尾附**发布节点表**链接（催的每一项都在那张表里打勾） | 只读 | `BEEHIVE_WEBHOOK_YANSHOU` + `BEEHIVE_WEBHOOK_P1_NODE` |
 | `release_acceptance_summary.py` | 周一~周五10点、18点 | 按上文规则确定下一次发布及其需求，距发布 ≤5 个工作日才发；标题带版本号；按分工表「状态」字段判断通过/待验收，按人/按端统计；验收表中窗口期内提出、二级模块模糊匹配、状态=待修复的遗留问题按 P0-P4 计数。消息末尾附**产品项目表**（=分工表）链接，2026-11-27 之前错指到节点更新总表 | 只读 | `BEEHIVE_WEBHOOK_P2_WORKFLOW` |
 | `weekly_redblack.py` | 每周一9点 | 本月红黑榜按人汇总 | 只读 | `BEEHIVE_WEBHOOK_P3_REDBLACK` |
-| `monthly_blind_test_setup.py` | 每月1日9点 | 找/建 `M{n}人员` 列（上月顺序循环左移一位）→ 找/建 `M{n}验收表`（二级模块选项从用例库快照）→ 全量用例轮流分配验收人 → **从用例库继承「无此需求」，选项颜色沿用上月表** | CLI 高权限 | 不发消息 |
+| `monthly_blind_test_setup.py` | 每月1日9点 | **复制上月 Base（只要结构）→ 登记索引 → 照抄上月协作者、转所有者** → 找/建 `M{n}人员` 列（日历上的上月列循环左移一位）→ 全量用例轮流分配验收人 → 从用例库继承「不涉及或无此需求」「免验收」。**可重复跑**：已登记就不再复制，按用例 ID 只补没写进去的。手动触发可填 `month=2027-01` 提前 dry run 下个月 | CLI 高权限 | 不发消息 |
 | `blind_test_tagging.py` | **已停用**（原周一~周五11点，仅保留手动触发） | 按上文规则确定下一次发布及其需求，二级模块关键词匹配需求描述，在多选字段"本次抽检版本号"写入**版本号**（选项不存在会先自动添加）。每个版本的抽检总量 = 已打标 + 关键词命中，不足 200 条才从未完成用例里随机补齐到 200，重复运行不会继续增长 | CLI 高权限 | 不发消息 |
 | `blind_test_progress_check.py` | 周一~周五19点 | 时间进度基准线（本月第几天/总天数）vs 实际完成度：整体（Mac/iPhone 分端，带今日新增）；落后人员只列"姓名：进度 X%"；零进度单独一档并 @ 人。**不再播报各次发版的抽检完成度**（2026-11-26 去掉，没人看），但仍会扫各轮结果列把结果回填基础列。周六周日不发（cron 限定 1-5，脚本里按北京时区再兜一层，手动触发传 force_send=true 可强制发） | CLI 高权限 | `BEEHIVE_WEBHOOK_P2_WORKFLOW`（上线流程验收群） |
-| `blind_test_table_cleanup.py` | 手动 | 原始目标表增删用例后，按「目标」文本双向对账：删掉验收表里源表已没有的记录（有数据也删，同名多条时优先留已填结果/已打标的），并把源表新增的用例补进来（验收人给当前条数最少的人，二级模块缺的选项自动补）。默认 DRY RUN，`confirm=yes` 才执行，另有 `max_delete`/`max_create` 安全阀 | CLI 高权限 | 不发消息 |
+| `blind_test_table_cleanup.py` | 手动 | 用例库增删用例后，**按用例 ID**（用例库「主键」↔ 验收表「目标」）双向对账（2026-12-01 之前按文本对、从 11-09 起其实一直对不上，见下文）：删掉验收表里源表已没有的记录（有数据也删，同名多条时优先留已填结果/已打标的），并把源表新增的用例补进来（验收人给当前条数最少的人，二级模块缺的选项自动补）。默认 DRY RUN，`confirm=yes` 才执行，另有 `max_delete`/`max_create` 安全阀 | CLI 高权限 | 不发消息 |
 | `blind_test_mainflow_sync.py` | 手动 | 按「目标」把源表「是否主流程」同步到当月验收表（目标表没这个字段就照源表类型新建），并把主流程用例的「本次抽检版本号」改成只有 `TAG_VALUES` 指定的值（非主流程行不动）。默认 DRY RUN，`confirm=yes` 才写表 | CLI 高权限 | 不发消息 |
 | `issue_field_audit.py` | 每周一10点 | 问题池规则巡检（`OR5ubORn3atfo3szLSTcbnVdnTf` / `tbl3vBsukTCg1yrn`）：按脚本顶部的规则清单判 ①必填缺失 ②条件必填（进 Sprint 要有计划修复时间和技术负责人等）③字段互相矛盾（模块↔应用端、版本号↔应用端、已修复↔负责人验证）④过了计划修复时间还停在待修复（@ 技术负责人）。改规则只动脚本顶部的 `REQUIRED_FIELDS` / `MODULE_TO_PLATFORM` 等常量 | CLI 高权限 | `BEEHIVE_WEBHOOK`（先用测试群） |
 | `beehive_people.py` | — | 蜂巢 @ 到人的账号名单 + `at_text` 发消息封装，被截图校验和问题池巡检共用。新人入职只改这一个文件 | — | — |
@@ -109,7 +109,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 分两步，**第一步是人工的，不在任何脚本里**：
 
 **第一步（人工，lark-cli，2026-11-30 已执行）**：把 M11 里判定为「不涉及或无此需求」的格子，
-回写到用例库 `tbl46z8GYP5HN1MJ` 的 `Mac是否通过` / `iPhone是否通过`。
+回写到（当时的）用例库 `tbl46z8GYP5HN1MJ` 的 `Mac是否通过` / `iPhone是否通过`。
 写入 761 行（Mac 84、iPhone 688；M11 另有 17 条用例主键已删，对不上，跳过）。
 以后再要回写，照样人工跑，脚本不碰这一步。
 
@@ -164,6 +164,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
   `🪪 其中免验收：Mac 354 处、iPhone 0 处（占全部待办 8.8%，已计入上面的完成数）`
 
 ### ⚠️ 写选项值和建选项列：别制造出第二个同名选项
+
+> **2026-12-01 起下面「建表时继承上月 property」那部分已作废**：不再建表，改成复制上月 Base，
+> 选项和颜色原样跟着复制走，`inherit_result_options()` / `source_option_colors()` 已删。
+> 「按名字写已有选项是安全的 / 写不存在的名字会新建选项」这两条仍然成立。
+> 建表脚本现在会在**复制前**检查模板的 `Mac验收结果`/`iPhone验收结果` 里有没有要继承的两个选项，没有就停。
 
 - **按名字写已有选项是安全的**：复用，不新建、不改颜色。2026-11-30 回写前用 1 行探针
   验过：写完 `iPhone是否通过` 还是 4 个选项，`无此需求` 还是 Yellow/Lighter。
@@ -303,8 +308,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 3. **YAML 缩进**：`env:` 必须与 `run:` 同级，缩进错会报一连串 "Unrecognized named-value"。
 4. **"端"字段取值要核对**：`release_acceptance_summary.py` 的 `PLATFORM_VALUE_MAP` 用的合并选项是 `"Mac/iPhone"`。如果表里实际选项文字不同（例如 `Mac,iPhone`），这类需求不会出现在按端统计里，不报错。"其他"代表调研/线下方案，统计时一律过滤。
 5. **状态选项文字必须逐字一致**：`PASS_STATUS_VALUES` / `SKIP_STATUS_VALUES` 里是全角括号（如"验收通过（等发版）"）。分工表改了选项名称而代码没同步时，该需求会静默落入"待验收"并 @ owner。
-6. **`monthly_blind_test_setup.py` 不是幂等的**：当月表已存在时会复用，但第三步**仍会把全部用例再插入一遍**——同一个月重复手动运行会让验收表记录翻倍。
-7. **表名/列名不含年份**：`M{月份}验收表`、`M{月份}人员` 只按月份命名，跨年后会命中去年同月的旧表/旧列。
+6. ~~`monthly_blind_test_setup.py` 不是幂等的~~ **2026-12-01 起是幂等的**：本月已登记就不再复制 Base，写入前先读表里已有的「目标」（用例 ID），只补缺的。中途挂了直接重跑。
+7. **表名/列名不含年份**：`M{月份}人员` 只按月份命名，跨年后会命中去年同月的旧列——**2028 年 1 月会直接复用 2027 年的 M1人员**（脚本见到本月列已存在就直接用）。验收表这边已经靠索引表的「2027-01」这种带年份的键解决了，人员名单还没有。
+   - 人员名单里有一列预建的 `M13人员`（= M12 左移一位）。原来「本月列不存在就取编号最大的列」，1 月会拿 M13 再左移一位、全员错一位，2 月还会继续拿 M13。**2026-12-01 改成取日历上的上个月**（1 月取 M12），找不到就停。
 
 ## 状态持久化
 
@@ -322,10 +328,12 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | 节点更新总表（发布日期数据源） | `IC7ObBQ2ya2H4FsqT3ocPreYned` | `tblSDaRAkltfVtx6` | 版本号/版本发布日期/验收无P0问题（兼容单选"是"或复选框）/ForBud-Mac\|iPhone\|后台已更新/盲测用例已录入/帮助文档已更新/多语言走查（已定义但未参与检查） |
 | 分工表（产品部项目管理） | `VhZebH05uaUlEyscWfWc2mMvnhc` | `tbl1Gwx4r7oOcV8g` | 项目说明/产品owner/上线日期/端（单选）/状态（单选：验收通过（等发版）、已上线Zelto（未对客）、已上线（对客）算通过；任务完成（无需开发）、暂时hold、长期任务不统计；其余如未开始~验收中算待验收）。Mac/iPhone/后台验收结果字段已不再维护，不要再读 |
 | 团队行为记录表（红黑榜） | `G2gsbrQTVaN6XXsNiEkcklvinAh` | `tblQyXjW8i85vfxT` | 类型（红榜/黑榜）/责任人/发生时间 |
-| 盲测原始目标表（用例库） | `FnFab3FDKa0JU6sqa19cDVpHnM7` | `tbl46z8GYP5HN1MJ` | 目标/二级模块（单选） |
-| 人员名单（轮换表） | `FnFab3FDKa0JU6sqa19cDVpHnM7` | `tblbuVpl9xK3E0Rc` | `M{n}人员` 人员字段列，每月循环左移一位 |
+| **盲测用例库**（2026-12 起） | `J995bXpJVaLkwascOwFc2l3vnxd` | `tbltd5NQS954tqSU`（表名「数据表」） | 主键（**文本**，老库是自动编号）/目标/二级模块（选项动态引用本 Base 的「二级模块分工表」`tblpLgGlCunzx7WZ`）/Mac是否通过/iPhone是否通过 |
+| **月度验收表索引** | 同上 `J995…` | `tblBQzBglQ1U1IKp` | 月份（`2026-12`）/base_token/table_id/名称/链接/备注。建表脚本写，其他脚本读 |
+| 老用例库（**已停用**） | `FnFab3FDKa0JU6sqa19cDVpHnM7` | `tbl46z8GYP5HN1MJ` | 2026-12-01 起不再读写，二级模块已按主键全量搬到新库 |
+| 人员名单（轮换表） | `FnFab3FDKa0JU6sqa19cDVpHnM7`（**还在老 Base**） | `tblbuVpl9xK3E0Rc` | `M{n}人员` 人员字段列，每月循环左移一位。⚠️ 老 Base 要删之前先把它挪走，改 `blind_test_registry.ROSTER_BASE` |
 | 验收表（问题记录） | `OR5ubORn3atfo3szLSTcbnVdnTf` | `tbl3vBsukTCg1yrn` | 问题定性（P0-P4）/处理状态/问题提出时间/二级模块 |
-| 月度验收表 `M{n}验收表` | 同盲测原始目标表 | 按表名动态查找/创建 | 目标/二级模块/验收人/iPhone验收结果/Mac验收结果（待验收/通过/不通过）/iPhone\|Mac验收时间/本次抽检版本号（多选，值为版本号如 `v1.0.407`；2026-09 之前自动打的是日期；历史表可能是逗号分隔文本，代码两种都兼容） |
+| 月度验收表 | **2026-12 起每月一个 Base**「M{n}盲测验收表」，查索引表；M11 及以前在老 Base 按 `M{n}验收表` 找 | 查索引表 | 目标/二级模块/验收人/iPhone验收结果/Mac验收结果（待验收/通过/不通过）/iPhone\|Mac验收时间/本次抽检版本号（多选，值为版本号如 `v1.0.407`；2026-09 之前自动打的是日期；历史表可能是逗号分隔文本，代码两种都兼容） |
 
 飞书建字段的 type 编号：1=文本 3=单选 4=多选 5=日期 11=人员。
 
@@ -706,3 +714,52 @@ open_id 用 `lark-cli contact +search-user --query <姓名> --as user` 查。
 - 部署后用 `workflow_dispatch` 手动触发，看 Actions 日志，不要等定时任务
 - GitHub Desktop 提交后，去 **github.com 网页**上用 `Cmd+F` 搜索确认代码真的更新了（历史上出现过 commit 了但实际没生效）
 - 日期/时间相关的 bug，第一反应检查时区处理（见"已知的关键坑" 1、2）
+
+## 一个月一个 Base（2026-12-01 改）
+
+老 Base `FnFab…` 被截图附件撑到 4.57G，每人上限 10G，所以 **12 月起每月一个新 Base**，只装当月数据。
+
+| 放在哪 | 内容 |
+|---|---|
+| 「盲测用例库」Base `J995…`（长期） | 用例库、二级模块分工表、**月度验收表索引** |
+| 「M{n}盲测验收表」Base（一月一个） | 当月验收表 + 一份二级模块分工表（给动态引用用） |
+| 老 Base `FnFab…` | M10/M11 验收表、**人员名单**（还没挪） |
+
+- **所有脚本都从 `blind_test_registry.month_table(token, 年, 月)` 拿 (base, table_id)**：先查索引表，查不到再去老 Base 按 `M{n}验收表` 找（M11 及以前）。**不要再写死 Base token。**
+- 日常脚本（进度/截图/打标/轮次迁移）的写法是模块常量 `BLIND_TEST_APP_TOKEN = None`，`main()` 开头 `global` 后赋值，下游调用点不用改。⚠️ 截图校验原来有个**导入时**拼好的 `BASE_URL` 常量，Base 改成运行时取之后会变成 `/base/None`，已改成调用时再拼。**新加的模块级常量别再引用 `BLIND_TEST_APP_TOKEN`。**
+- `blind_test_mainflow_sync.py` 的函数用的是**默认参数** `app_token=BASE_APP_TOKEN`——默认值在定义时就绑死了，改全局变量没用。main 里每个调用都显式传 `app_token=`，加调用时别漏（用 ast 扫过一遍，全有）。
+- `blind_test_reclaim.py` / `blind_test_reassign.py`（本地用 lark-cli 跑）原来写死 M11，现在**必须显式传 `--base` `--table`**，从索引表里抄。
+
+### 建表 = 复制上月 Base（不是建表）
+
+**12 月那个 Base 是人工建的，作为链条的第一环**；1 月复制 12 月，2 月复制 1 月……（`month=2027-01` + `dry_run=true` 现在就能把 1 月那条路走一遍，会直接拿 12 月的真实结构做检查）。
+
+为什么是复制，都是 12-01 实测的：
+
+- **「二级模块」是选项动态引用**（`dynamic_options_source` 指向同 Base 的分工表）。**OpenAPI 只能新建这种字段，一律不能改**——改引用源、连改名都报 `800080212 unsafe_operation_blocked`。所以脚本建表永远只能建出普通单选快照，这才改成复制。
+- **复制 Base 时动态引用会自动重指到副本里的分工表**（`table_id` 换成副本的，`field_id` 不变）。带不带内容（`without_content`）都一样，选项是字段属性，分工表副本 0 行也照样有 50 个选项。
+- **手工只复制一张表**（不带分工表）到别的 Base，引用会继续指着原 Base，解析不出来，选项是空的——新用例库刚建时就是这样，是在界面上改的引用源。
+- 复制会把所有单选的选项和**颜色**原样带过去，颜色漂移的问题从根上没了。
+- 复制是异步的，刚返回时表列表可能是空的（实测第一次就空），`wait_tables()` 最多等 90 秒。
+- 应用复制出来的 Base **所有者是应用自己**，团队谁都打不开。脚本会照抄上月 Base 的协作者（文档应用只能界面上加，跳过），再把所有者转给上月 Base 的所有者，应用保留可管理。**所有者决定算谁的 10G 配额。**
+- 跑的顺序：先把所有会停的检查做完（索引表有没有上月、模板缺不缺列和选项），**再**动人员名单、**再**复制。否则模板坏了停下时人员名单已经多了一列、或者多出一个没用的 Base。复制完**立刻登记索引**，后面任何一步挂了重跑都能找回来。
+
+### 动态引用字段的几个反直觉行为（12-01 实测）
+
+- **不在选项列表里的值照样能写进去**，bitable/v1 和 base/v3 都行，不会新建选项、不污染下拉框，只是下拉框里选不到。用例库 79 个模块里有 29 个就是这样。
+- ⚠️ **被别的字段当作引用源的单选，用 OpenAPI 加选项会被静默丢弃**：`field-update` 返回 `ok:true, updated:true`，实际一个都没加（对照组同表没被引用的单选字段，加上了）。**看着成功、其实没做——比报错更危险。** 写这类字段之后一定读回来数一遍。
+- 所以**二级模块下拉框只能在界面上补**：wiki 原始分工表 `WQuibkx83aG2Q1see3LcAfZynZb / tblhFgGHktBCOlp2` 97 行记录有 97 个不同模块，但「二级模块」单选**只注册了 50 个**，各副本都继承了这个缺口。它是公共数据源，没动。
+- `blind_test_table_cleanup.py` 原来新增用例前会先给二级模块补选项，**已去掉**——补了也是静默丢弃，而且值本来就能直接写。
+
+### 对账脚本 11-09 起一直是坏的（12-01 修）
+
+`blind_test_table_cleanup.py` 两边都按「目标」**文本**对账，可 11-09 起验收表的「目标」存的是用例 ID、描述挪去了「目标描述」，用例库的「目标」还是描述。**键永远对不上**：每行验收表都判成「用例库已删」，每条用例都判成「新增」。没闯祸是因为 `MAX_DELETE=200` 先把 2000 行的删除拦住了。
+
+- 现在按 ID 对（用例库「主键」↔ 验收表「目标」），老格式的行（「目标」里还是描述）按描述兜底匹配到 ID。
+- 新增行的写法跟月初建表一致：ID + 描述 + 继承「不涉及或无此需求」「免验收」。
+- 这个文件的 `get_select_value` 也**漏了 list 分支**——这是第三份踩中的复制版本（前两份：进度播报 11-20、建表 11-30）。**"其它脚本里同名的复制版本也该顺手检查" 写了等于没做**，这次是用 grep 一个个看的。
+
+### 应用权限（新 Base 上线前必须做）
+
+12-01 查过协作者：老 Base 上有 `cli_aa1ab95fca78dbda`（full_access）等 4 个应用，**新用例库和 12 月 Base 上都没有**，只有一个 `cli_aa010cfc16b99cc2`（view）。GitHub Actions 用的 `FEISHU_APP_ID_CLI` 没加进去的话，所有盲测脚本都会报权限错。要加到：**盲测用例库**（读用例、写索引）和 **12 月 Base**（链条第一环，要能复制它），权限给「可管理」（要读协作者列表、复制 Base）。1 月起的 Base 是 CLI 应用自己复制出来的，转所有者时保留了可管理，**它对之后每个月天然有权限，不用再加**；复制时跳过的是**其它**文档应用（比如那个 view 权限的 `cli_aa010…`），要的话界面上补。
+

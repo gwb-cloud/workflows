@@ -17,6 +17,7 @@ from collections import defaultdict
 from beehive_people import mention, beehive_id, beehive_send
 from datetime import datetime, timezone, timedelta
 import calendar
+from blind_test_registry import month_table
 
 BEIJING_TZ = timezone(timedelta(hours=8))
 
@@ -43,7 +44,9 @@ FEISHU_APP_SECRET = os.environ["FEISHU_APP_SECRET_CLI"]
 BEEHIVE_WEBHOOK = os.environ["BEEHIVE_WEBHOOK_MANGCE"]
 DRY_RUN = os.environ.get("DRY_RUN", "").strip().lower() == "true"
 
-BLIND_TEST_APP_TOKEN = "FnFab3FDKa0JU6sqa19cDVpHnM7"
+# 当月验收表所在的 Base，2026-12 起一个月一个，运行时从索引表取（见 blind_test_registry.py）。
+# 不要再写死 token；main() 里 month_table() 赋值之后，下面的调用点照常用这个名字。
+BLIND_TEST_APP_TOKEN = None
 
 # 节点更新总表：用来把发布日期换算成"本月第几次发版"
 NODE_APP_TOKEN = "IC7ObBQ2ya2H4FsqT3ocPreYned"
@@ -243,6 +246,7 @@ def send_to_beehive(text):
 
 
 def main():
+    global BLIND_TEST_APP_TOKEN
     now = datetime.now(BEIJING_TZ)
     if now.weekday() >= 5 and not FORCE_SEND:
         print(f"今天是{'周六' if now.weekday() == 5 else '周日'}（北京时间 {now:%Y-%m-%d %H:%M}），跳过进度提醒。"
@@ -252,9 +256,9 @@ def main():
     token = get_tenant_token()
     table_name = f"M{now.month}验收表"
 
-    table_id = find_table_by_name(token, BLIND_TEST_APP_TOKEN, table_name)
+    BLIND_TEST_APP_TOKEN, table_id = month_table(token, now.year, now.month)
     if not table_id:
-        raise RuntimeError(f"没找到 {table_name}")
+        raise RuntimeError(f"没找到 {table_name}：月度验收表索引里没登记 {now:%Y-%m}，老 Base 里也没有")
 
     records = get_all_records(token, BLIND_TEST_APP_TOKEN, table_id)
     total = len(records)

@@ -17,12 +17,16 @@ import json, subprocess, sys, argparse
 from collections import defaultdict, Counter
 OLD = "/private/tmp/claude-501/-Users-webbguo-Documents-GitHub/10360672-65da-411b-b742-cf0457393ee0/scratchpad/"
 S   = "/private/tmp/claude-501/-Users-webbguo-Documents-GitHub/309c77cd-db62-4887-95b8-127ad5c766e7/scratchpad/"
-BASE, TABLE = "FnFab3FDKa0JU6sqa19cDVpHnM7", "tbl3IPfexzxT1sbM"
+# 2026-12 起一个月一个 Base，不再写死。当月的 base/table 去用例库 Base 的「月度验收表索引」里查。
 NEW_NAME, NEW_OPEN_ID = "卫权", "ou_a4dfe759f201cd77937e118fbc2e15a3"
 DONE = {"通过", "不通过", "不涉及或无此需求"}
 MAXW = 200          # 安全上限
 
-ap = argparse.ArgumentParser(); ap.add_argument("--confirm", default="no"); a = ap.parse_args()
+ap = argparse.ArgumentParser(); ap.add_argument("--confirm", default="no")
+ap.add_argument("--base", required=True, help="当月 Base token（月度验收表索引里查）")
+ap.add_argument("--table", required=True, help="当月验收表 table_id（同上）")
+a = ap.parse_args()
+BASE, TABLE = a.base, a.table
 rows = [json.loads(l) for l in open(OLD + "audit/m11_now.ndjson")]
 
 def t(r, f):

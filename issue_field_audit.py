@@ -26,6 +26,7 @@ import os
 import time
 from datetime import datetime, timezone, timedelta
 from collections import defaultdict
+from blind_test_registry import LIB_BASE, LIB_TABLE, month_table as registry_month_table
 
 from beehive_people import beehive_send, beehive_id, display_name, DEPARTED
 
@@ -390,26 +391,18 @@ def check_consistency(records):
 # ---------- 盲测 ↔ 问题池 交叉校验 ----------
 # 关联键：问题池「来源用例编号」填当月验收表「目标」列那个 ID（= 用例库主键）。
 # 这是两张表之间唯一的关联，2026-11-09 建立，之前完全没有交叉校验。
-BLIND_TEST_APP_TOKEN = "FnFab3FDKa0JU6sqa19cDVpHnM7"
-CASE_LIB_TABLE_ID = "tbl46z8GYP5HN1MJ"      # 盲测用例库
+# 2026-12 起：用例库在长期的「盲测用例库」Base，当月验收表一个月一个 Base，
+# 都从 blind_test_registry 取，不再写死。
+CASE_LIB_BASE = LIB_BASE
+CASE_LIB_TABLE_ID = LIB_TABLE                # 盲测用例库
 FIELD_CASE_REF = "来源用例编号"
 FIELD_CASE_ID = "主键"                       # 用例库里的唯一 ID
 FAIL_RESULTS = {"不通过"}                    # 跟 blind_test_screenshot_check 的口径一致
 
 
 def find_blind_test_table(token, now):
-    """当月验收表叫 M{月}验收表，找不到返回 None（月初还没建表时会这样）"""
-    want = f"M{now.month}验收表"
-    url = (f"https://open.feishu.cn/open-apis/bitable/v1/apps/"
-           f"{BLIND_TEST_APP_TOKEN}/tables")
-    data = api("GET", url, token=token, params={"page_size": 100})
-    if data.get("code") != 0:
-        raise RuntimeError(f"拉取数据表列表失败：{data}")
-    for t in data["data"]["items"]:
-        if t.get("name") == want:
-            return t["table_id"]
-    return None
-
+    """当月验收表 → (base, table_id)，找不到返回 (None, None)（月初还没建表时会这样）"""
+    return registry_month_table(token, now.year, now.month)
 
 def parse_case_refs(rec):
     """「来源用例编号」允许一条问题关联多个用例，逗号分隔"""
@@ -487,11 +480,11 @@ def main():
     # 盲测交叉校验：拿不到盲测表就跳过这一节，不要让整个巡检挂掉
     cross = []
     try:
-        case_ids = {sel(r, FIELD_CASE_ID)
-                    for r in get_all_records(token, BLIND_TEST_APP_TOKEN, CASE_LIB_TABLE_ID)}
+        case_ids = {sel(r, FIELD_CASE_ID).strip()
+                    for r in get_all_records(token, CASE_LIB_BASE, CASE_LIB_TABLE_ID)}
         case_ids.discard("")
-        month_table = find_blind_test_table(token, now)
-        month_rows = (get_all_records(token, BLIND_TEST_APP_TOKEN, month_table)
+        month_base, month_table = find_blind_test_table(token, now)
+        month_rows = (get_all_records(token, month_base, month_table)
                       if month_table else None)
         cross = check_blind_test_link(records, month_rows, case_ids)
         print(f"盲测交叉校验：用例库 {len(case_ids)} 条 ID，"

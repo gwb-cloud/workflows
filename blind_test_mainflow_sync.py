@@ -15,16 +15,20 @@
 
 import requests
 import os
+import re
 from collections import Counter
 from datetime import datetime, timezone, timedelta
+from blind_test_registry import LIB_BASE, LIB_TABLE, month_table
 
 BEIJING_TZ = timezone(timedelta(hours=8))
 
 FEISHU_APP_ID = os.environ["FEISHU_APP_ID_CLI"]
 FEISHU_APP_SECRET = os.environ["FEISHU_APP_SECRET_CLI"]
 
-BASE_APP_TOKEN = "FnFab3FDKa0JU6sqa19cDVpHnM7"
-SOURCE_TABLE_ID = "tbl46z8GYP5HN1MJ"      # 原始目标表（用例库）
+# 2026-12 起用例库和当月表不在同一个 Base 了，main() 里每次调用都显式传 app_token。
+# ⚠️ 下面这些函数的默认参数 app_token=BASE_APP_TOKEN 是定义时绑死的，运行时改不动，别依赖它。
+BASE_APP_TOKEN = LIB_BASE
+SOURCE_TABLE_ID = LIB_TABLE                # 盲测用例库
 
 FIELD_TARGET = "目标"          # 当月表：现在存的是用例库主键 ID
 FIELD_TARGET_DESC = "目标描述"  # 当月表：描述原文
@@ -228,24 +232,35 @@ def multi_values(fields, field_name):
     return [v.get("text", "") if isinstance(v, dict) else str(v) for v in value]
 
 
+def resolve_month(token, now, table_name):
+    """TARGET_TABLE_NAME 填「M12验收表」或留空=当月。返回 (base, table_id)，找不到抛错。"""
+    m = re.fullmatch(r"M(\d{1,2})(?:盲测)?验收表", table_name)
+    month = int(m.group(1)) if m else now.month
+    year = now.year if month <= now.month else now.year - 1
+    base, table_id = month_table(token, year, month)
+    if not table_id:
+        raise RuntimeError(f"没找到 {table_name}：索引表里没登记 {year}-{month:02d}，老 Base 里也没有")
+    return base, table_id
+
+
 def main():
     token = get_tenant_token()
     now = datetime.now(BEIJING_TZ)
     table_name = TABLE_NAME or f"M{now.month}验收表"
 
-    table_id = find_table_by_name(token, table_name)
+    month_base, table_id = resolve_month(token, now, table_name)
     if not table_id:
         raise RuntimeError(f"没找到表 {table_name}")
     print(f"目标表：{table_name}（table_id: {table_id}）｜ 要打的标记：{'、'.join(TAG_VALUES)}")
 
-    source_fields = get_fields(token, SOURCE_TABLE_ID)
+    source_fields = get_fields(token, SOURCE_TABLE_ID, app_token=LIB_BASE)
     src_mainflow = find_field(source_fields, FIELD_MAINFLOW)
     if not src_mainflow:
         raise RuntimeError(f"原始目标表里没有「{FIELD_MAINFLOW}」字段，请先确认字段名")
     print(f"源表「{FIELD_MAINFLOW}」字段类型 type={src_mainflow['type']}")
 
-    source_records = get_all_records(token, SOURCE_TABLE_ID)
-    target_records = get_all_records(token, table_id)
+    source_records = get_all_records(token, SOURCE_TABLE_ID, app_token=LIB_BASE)
+    target_records = get_all_records(token, table_id, app_token=month_base)
     print(f"原始目标表 {len(source_records)} 条，{table_name} {len(target_records)} 条")
 
     # 源表建两份索引：主键 ID 为主，描述为兜底（老月份的表还没有 ID）
@@ -264,7 +279,7 @@ def main():
         print(f"⚠️ 源表有 {len(conflicts)} 个描述重复且「{FIELD_MAINFLOW}」取值不一致，按第一条为准")
     print(f"源表索引：按 ID {len(src_value)} 条，按描述 {len(src_by_desc)} 条")
 
-    target_fields = get_fields(token, table_id)
+    target_fields = get_fields(token, table_id, app_token=month_base)
     tgt_mainflow = find_field(target_fields, FIELD_MAINFLOW)
     tag_field = find_field(target_fields, FIELD_TAG)
     if not tag_field:
@@ -324,15 +339,16 @@ def main():
     # 真正写表前，先补字段和选项
     if not tgt_mainflow:
         tgt_mainflow = create_field(token, table_id, FIELD_MAINFLOW, src_mainflow["type"],
-                                    src_mainflow.get("property"))
+                                    src_mainflow.get("property"), app_token=month_base)
     elif tgt_mainflow["type"] == 3:
         ensure_select_options(token, table_id, tgt_mainflow,
-                              [str(v) for v in src_value.values() if isinstance(v, str)])
+                              [str(v) for v in src_value.values() if isinstance(v, str)],
+                              app_token=month_base)
     if tag_field["type"] == 4:
-        ensure_select_options(token, table_id, tag_field, TAG_VALUES)
+        ensure_select_options(token, table_id, tag_field, TAG_VALUES, app_token=month_base)
 
     print(f"\n开始更新 {len(updates)} 条…")
-    done = batch_update(token, table_id, updates)
+    done = batch_update(token, table_id, updates, app_token=month_base)
     print(f"\n✅ 完成：更新 {done} 条；主流程用例 {stat['主流程用例']} 条已标记 {'、'.join(TAG_VALUES)}")
 
 
