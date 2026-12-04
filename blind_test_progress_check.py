@@ -70,12 +70,12 @@ FIELD_TAG = "本次抽检版本号"
 # 所以只要结果字段非空就算这一端已验收，只有空值和"待验收"算没做
 RESULT_PENDING_VALUES = {"", "待验收"}
 
-# 「免验收」= 有这条用例，但这个月不要求验（主要是 ops 后台：大部分人没权限验不了）。
-# 不在 RESULT_PENDING_VALUES 里，所以**天然算已完成**——这是对的，不然 ops 那几百条
-# 会变成永远补不上的死账，把总验收水位一直压着。
-# 但正因为算进了分子，必须单独播报出来，否则"完成 N/M"里混着一批根本没人看过的格子，
-# 悄悄就变成永久豁免了（2026-11-30 加）。
+# 不用验的格子：**既不算完成，也不算进应验总数**（分子分母都剔掉）。
+# 这两个值月初建表时就从用例库带过来了，没人动过手。原来算"已完成"，
+# 2026-12-03 一开局 iPhone 就 35%，9 个一条没验的人全被报成"达到预期进度"。
+RESULT_NOT_APPLICABLE = "不涉及或无此需求"
 RESULT_EXEMPT = "免验收"
+RESULT_SKIP_VALUES = {RESULT_NOT_APPLICABLE, RESULT_EXEMPT}
 
 
 def get_tenant_token():
@@ -224,6 +224,11 @@ def is_result_done(fields, field_name):
     return get_select_value(fields, field_name).strip() not in RESULT_PENDING_VALUES
 
 
+def needs_check(fields, field_name):
+    """这一端要不要人验：不涉及、免验收的不用"""
+    return get_select_value(fields, field_name).strip() not in RESULT_SKIP_VALUES
+
+
 def is_case_done(fields):
     """iPhone和Mac两端都填了结果，才算这条用例整体完成"""
     return is_result_done(fields, FIELD_IPHONE_RESULT) and is_result_done(fields, FIELD_MAC_RESULT)
@@ -261,7 +266,6 @@ def main():
         raise RuntimeError(f"没找到 {table_name}：月度验收表索引里没登记 {now:%Y-%m}，老 Base 里也没有")
 
     records = get_all_records(token, BLIND_TEST_APP_TOKEN, table_id)
-    total = len(records)
 
     # ===== 时间进度基准线：今天是本月第几天 / 本月共几天 =====
     last_day = calendar.monthrange(now.year, now.month)[1]
@@ -269,25 +273,26 @@ def main():
     expected_pct = elapsed_days / last_day * 100
 
     # ===== 按人、按端统计完成情况 =====
-    mac_done_count = 0
-    iphone_done_count = 0
-    # 个人进度按两端分别算：一条用例算2个待办（Mac一个、iPhone一个），
-    # 两端进度不一致时不会被慢的那端拖死
+    # 个人进度按两端分别算：一条用例最多算2个待办（Mac一个、iPhone一个），
+    # 两端进度不一致时不会被慢的那端拖死。不用验的格子不算待办。
+    side_done = defaultdict(int)
+    side_total = defaultdict(int)
     owner_done = defaultdict(int)
     owner_total = defaultdict(int)
 
     for r in records:
         fields = r["fields"]
         owner = get_person_name(fields, FIELD_OWNER)
-        owner_total[owner] += 2
-        mac_done = is_result_done(fields, FIELD_MAC_RESULT)
-        iphone_done = is_result_done(fields, FIELD_IPHONE_RESULT)
-        if mac_done:
-            mac_done_count += 1
-            owner_done[owner] += 1
-        if iphone_done:
-            iphone_done_count += 1
-            owner_done[owner] += 1
+        for col in (FIELD_MAC_RESULT, FIELD_IPHONE_RESULT):
+            if not needs_check(fields, col):
+                continue
+            side_total[col] += 1
+            owner_total[owner] += 1
+            if is_result_done(fields, col):
+                side_done[col] += 1
+                owner_done[owner] += 1
+    mac_done_count = side_done[FIELD_MAC_RESULT]
+    iphone_done_count = side_done[FIELD_IPHONE_RESULT]
 
     issue_count = sum(1 for r in records if is_case_done(r["fields"]) and has_issue(r["fields"]))
 
@@ -295,35 +300,36 @@ def main():
     today_str = now.strftime("%Y-%m-%d")
     state = load_state()
     prev = state.get(table_name)
-    mac_delta = mac_done_count - prev["mac_done"] if prev else None
-    iphone_delta = iphone_done_count - prev["iphone_done"] if prev else None
+    # 快照键用 *_checked，跟旧口径的 mac_done / iphone_done 分开：
+    # 混着减会得出负的"今日新增"。只有旧键时这次不显示新增。
+    has_prev = bool(prev) and "mac_checked" in prev
+    mac_delta = mac_done_count - prev["mac_checked"] if has_prev else None
+    iphone_delta = iphone_done_count - prev["iphone_checked"] if has_prev else None
 
     state[table_name] = {
         "date": today_str,
-        "mac_done": mac_done_count,
-        "iphone_done": iphone_done_count,
+        "mac_checked": mac_done_count,
+        "iphone_checked": iphone_done_count,
     }
     save_state(state)
 
     lines = [f"📋 {table_name} 进度检查（本月第 {elapsed_days}/{last_day} 天，预期进度 {expected_pct:.1f}%）"]
 
     lines.append("【整体进度】")
-    for name, done in [("Mac", mac_done_count), ("iPhone", iphone_done_count)]:
-        actual_pct = done / total * 100 if total else 0
+    for name, col in [("Mac", FIELD_MAC_RESULT), ("iPhone", FIELD_IPHONE_RESULT)]:
+        done, todo = side_done[col], side_total[col]
+        actual_pct = done / todo * 100 if todo else 100
         delta = mac_delta if name == "Mac" else iphone_delta
         delta_text = f"，今日新增{delta}" if delta is not None else ""
         flag = f" 🚨落后预期{expected_pct - actual_pct:.1f}pt" if actual_pct < expected_pct else " ✅达标"
-        lines.append(f"- {name}：完成 {done}/{total}（{actual_pct:.1f}%{delta_text}）{flag}")
+        lines.append(f"- {name}：完成 {done}/{todo}（{actual_pct:.1f}%{delta_text}）{flag}")
 
-    # 免验收单独一行，两端分开写。混在完成度里看不出来有多少格子是没人看过的。
-    exempt_mac = sum(1 for r in records
-                     if get_select_value(r["fields"], FIELD_MAC_RESULT).strip() == RESULT_EXEMPT)
-    exempt_iphone = sum(1 for r in records
-                        if get_select_value(r["fields"], FIELD_IPHONE_RESULT).strip() == RESULT_EXEMPT)
-    if exempt_mac or exempt_iphone:
-        pct = (exempt_mac + exempt_iphone) / (total * 2) * 100 if total else 0
-        lines.append(f"🪪 其中免验收：Mac {exempt_mac} 处、iPhone {exempt_iphone} 处"
-                     f"（占全部待办 {pct:.1f}%，已计入上面的完成数）")
+    # 不用验的单独一行，两端分开写，免得悄悄变成永久豁免没人知道
+    def count(col, value):
+        return sum(1 for r in records if get_select_value(r["fields"], col).strip() == value)
+    lines.append("🪪 不用验、未计入上面的进度："
+                 + "；".join(f"{v} Mac {count(FIELD_MAC_RESULT, v)} 处、iPhone {count(FIELD_IPHONE_RESULT, v)} 处"
+                            for v in (RESULT_NOT_APPLICABLE, RESULT_EXEMPT)))
 
     lines.append(f"🐞 已验证中发现问题：{issue_count} 条")
 
@@ -344,8 +350,8 @@ def main():
         zero_owners.sort(key=lambda x: -x[1])
         who = "".join(mention(o) for o, _ in zero_owners)
         at_names += [o for o, _ in zero_owners if beehive_id(o)]
-        detail = "、".join(f"{o} {n} 条" for o, n in zero_owners)
-        lines.append(f"❗ 整月零进度（一条都没验）：{who}")
+        detail = "、".join(f"{o} {n} 处" for o, n in zero_owners)
+        lines.append(f"❗ 本月零进度（一条都没验）：{who}")
         lines.append(f"   本月已过 {elapsed_days}/{last_day} 天，{detail} 全部待验")
 
     if behind_owners:

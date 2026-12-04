@@ -152,16 +152,14 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
   ops 后台对 iPhone 来说是"没这功能"而不是"免验收"，跟着标会让用例库自己内部不一致。
   剩下 91 行 iPhone 还空着，等人确认是不是也该标 `无此需求`。
 
-### 免验收在另两个脚本里的表现（都不用改逻辑，2026-11-30 确认）
+### 免验收在另两个脚本里的表现
 
 - `blind_test_screenshot_check.py`：`RESULT_NEED_SHOT = {"通过","不通过"}` 是**白名单**，
   新值天然不催图。**白名单在这儿是对的**——加新结果值时不用记得同步，不会误催。
-- `blind_test_progress_check.py`：`RESULT_PENDING_VALUES = {"", "待验收"}`，所以免验收
-  **天然算已完成**。这是对的，否则 ops 那 354 条会变成永远补不上的死账，
-  把总验收水位一直压着。
-  但正因为算进了分子，**必须单独播报**，否则"完成 N/M"里混着一批根本没人看过的格子，
-  悄悄就变成永久豁免。播报多一行、两端分开写：
-  `🪪 其中免验收：Mac 354 处、iPhone 0 处（占全部待办 8.8%，已计入上面的完成数）`
+- `blind_test_progress_check.py`：「不涉及或无此需求」「免验收」**分子分母都剔掉**
+  （`RESULT_SKIP_VALUES`），单独播报一行、两端分开写。
+  - 2026-12-04 之前这两个值算"已完成"。它们是月初从用例库带过来的，没人动过手，
+    结果 12-03 播报 iPhone 35.4%、"所有人达到预期"，实际全队只验了 34 格、9 个人是 0。
 
 ### ⚠️ 写选项值和建选项列：别制造出第二个同名选项
 
@@ -239,8 +237,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
   和截图校验同一份实现（str / dict / list 三种都认）。
   其它脚本里同名的复制版本也该顺手检查。
 
-- **某一端"已验收"= 结果字段非空且不是"待验收"**（`RESULT_PENDING_VALUES`）。两端的进度和结论经常不一致，实际值不止"通过/不通过"（还会出现"不涉及""阻塞"等），所以不能按固定选项判断。
-- **个人进度按两端分别算**：一条用例 = 2 个待办（Mac 一个、iPhone 一个），个人进度 =（已填 Mac 数 + 已填 iPhone 数）/（分到条数 × 2），避免一端没动就把整个人的进度拉到 0。
+- **某一端"已验收"= 结果字段非空且不是"待验收"**（`RESULT_PENDING_VALUES`），「不涉及或无此需求」「免验收」除外，它们不参与进度统计。两端的进度和结论经常不一致，实际值不止"通过/不通过"（还会出现"阻塞"等），所以不能按固定选项判断。
+- **个人进度按两端分别算**：一条用例 = 2 个待办（Mac 一个、iPhone 一个），个人进度 =（已填 Mac 数 + 已填 iPhone 数）/（分到的两端格子数 − 不用验的格子数），避免一端没动就把整个人的进度拉到 0。
 - **用例级"完成"（`is_case_done`，用于各版本抽检完成度和发现问题数）仍要求两端都填**。
 - **"发现问题"= 任意一端结果是"不通过"**，且该用例两端都已填。
 
@@ -314,7 +312,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## 状态持久化
 
-`blind_test_progress_check.py` 读写仓库根目录的 `blind_test_state.json`，按表名存上一次运行的 `mac_done` / `iphone_done`，用于计算整体进度的"今日新增"（与上一次运行比较，同一天手动重跑会显示 0）。对应 yml 最后一步由 `github-actions[bot]` 自动 commit + push。
+`blind_test_progress_check.py` 读写仓库根目录的 `blind_test_state.json`，按表名存上一次运行的 `mac_checked` / `iphone_checked`（2026-12-04 前的旧口径键是 `mac_done` / `iphone_done`），用于计算整体进度的"今日新增"（与上一次运行比较，同一天手动重跑会显示 0）。对应 yml 最后一步由 `github-actions[bot]` 自动 commit + push。
 
 - **这个文件由脚本维护，不要手动编辑或删除**（删除后下次不显示今日新增）
 - **机器人几乎每天都往 main 推提交**，所以用 GitHub Desktop 改代码前必须先点 **Fetch origin → Pull origin**，否则 Push 会被拒绝或产生冲突
