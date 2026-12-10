@@ -327,7 +327,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 | **月度验收表索引** | 同上 `J995…` | `tblBQzBglQ1U1IKp` | 月份（`2026-12`）/base_token/table_id/名称/链接/备注。建表脚本写，其他脚本读 |
 | 老用例库（**已停用**） | `FnFab3FDKa0JU6sqa19cDVpHnM7` | `tbl46z8GYP5HN1MJ` | 2026-12-01 起不再读写，二级模块已按主键全量搬到新库 |
 | 人员名单（轮换表） | `FnFab3FDKa0JU6sqa19cDVpHnM7`（**还在老 Base**） | `tblbuVpl9xK3E0Rc` | `M{n}人员` 人员字段列，每月循环左移一位。⚠️ 老 Base 要删之前先把它挪走，改 `blind_test_registry.ROSTER_BASE` |
-| 验收表（问题记录） | `OR5ubORn3atfo3szLSTcbnVdnTf` | `tbl3vBsukTCg1yrn` | 问题定性（P0-P4）/处理状态/问题提出时间/二级模块 |
+| 验收表（问题记录） | `OR5ubORn3atfo3szLSTcbnVdnTf` | `tbl3vBsukTCg1yrn` | 问题定性（P0-P4）/处理状态/问题提出时间/二级模块/模块（引用同 Base「模块分工表」`tblQDKwz1g1WEx7D`） |
 | 月度验收表 | **2026-12 起每月一个 Base**「M{n}盲测验收表」，查索引表；M11 及以前在老 Base 按 `M{n}验收表` 找 | 查索引表 | 目标/二级模块/验收人/iPhone验收结果/Mac验收结果（待验收/通过/不通过）/iPhone\|Mac验收时间/本次抽检版本号（多选，值为版本号如 `v1.0.407`；2026-09 之前自动打的是日期；历史表可能是逗号分隔文本，代码两种都兼容） |
 
 飞书建字段的 type 编号：1=文本 3=单选 4=多选 5=日期 11=人员。
@@ -353,8 +353,10 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ### 问题负责人是 lookup，按组 @
 
-`问题负责人` 不是人员字段，是从**模块负责人表**
-`FnFab3FDKa0JU6sqa19cDVpHnM7 / tblmGEFnkklQuSFI` lookup 出来的，
+`问题负责人` 不是人员字段，是从**同 Base 的「模块分工表」**
+`OR5ubORn3atfo3szLSTcbnVdnTf / tblQDKwz1g1WEx7D` 按「模块」lookup 出来的
+（2026-12-10 前引用的是老 Base 的同步表 `FnFab…/tblmGEFnkklQuSFI`，同步表数据被删后
+「模块」整列被清空，已按下面的规则全量回填），
 值形如 `"爱德 Lexia"`，**空格分隔的一个小组**。
 全表 12 种取值。按组聚合、组内几位一起 @，不要拆成个人 —— 拆开会把同一条问题
 重复计好几遍（拆开 2135 处，按组 273 处）。
@@ -364,6 +366,21 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - ⚠️ **模块负责人表里 `邓腾`（安全审计模块）没有蜂巢账号**，那个模块的问题 @ 不到他。
   要补 `PERSON_BEEHIVE_ID`。该表 19 行里有 15 行的「二级模块」是 `'\n'`，
   实际生效的是「模块」字段。
+
+### 「模块」怎么回填（11-06 定、12-10 整列被清空后重跑过一次）
+
+「模块」是单选，选项动态引用「模块分工表」的「模块」列（19 个）。整列丢了就这么补：
+
+1. **一级模块 + 应用端（取第一个）→ 模块**：这套映射是 11-06 从当时已填的 1333 行反推的，
+   每个组合都只对应一个模块，无歧义。IM 类按端分到 `IM-Mac` / `IM-iPhone`，`周报`→`汇报`，
+   `AI`→`AI 汇报`，`假勤系统`/`CoreHR`→`假勤`，`OPS后台`→`OPS管理后台`，其余同名。
+2. **整体框架/全局UI/多语言/外部联系人 等没出现过的组合**：客户端侧问题归对应端的 IM 模块。
+3. **一级模块为空的**（11-06 之后新录的基本都空，一级模块准备废弃没人填）：
+   `专项=空间体验优化专项` 或 `二级模块=任务空间-*` → `空间`；其余按描述逐条判。
+   `应用端=Mobile`（flutter 新包）的 IM 问题归 `IM-iPhone`。
+
+12-10 回填结果：1691 行，老映射 1521 + 老补充规则 12 + 空间专项 123 + 逐条判定 35，
+问题负责人 lookup 全部取到值。
 
 ### 「已进 Sprint 但没配人/没排期」两边都报
 
