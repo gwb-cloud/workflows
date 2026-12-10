@@ -6,7 +6,7 @@
 
   A 必填     —— 任何时候都不该为空
   B 条件必填 —— 满足某个条件才要求填（比如进了 Sprint 才要求计划修复时间）
-  C 一致性   —— 不是空，是几个字段互相矛盾（比如模块是 IM-Mac 但应用端写了 Web）
+  C 一致性   —— 不是空，是几个字段互相矛盾（比如模块是 IM 但应用端写了 Web）
 
 另外单独有一条"已过计划修复时间还停在待修复"，这条会 @ 到技术负责人。
 
@@ -62,7 +62,14 @@ DEPRECATED_FIELDS = {"一级模块", "二级模块"}
 PLACEHOLDER_TEXTS = {"-", "无", "/", "[-](http://-)", "暂无"}
 
 # 模块 → 应该是哪个应用端；带"后台"字样的模块统一归到 Web
-MODULE_TO_PLATFORM = {"IM-Mac": "Mac", "IM-iPhone": "iPhone"}
+# 模块 → 允许的应用端。2026-12-10 模块分工表把 IM-Mac / IM-iPhone 合并成了「IM」，
+# 合并后只能判「IM 不该是 Web」；老 key 留着兼容历史值。后台类模块统一要求 Web（见 allowed_platforms）。
+MODULE_TO_PLATFORM = {"IM": {"Mac", "iPhone", "Mobile"},
+                      "IM-Mac": {"Mac"}, "IM-iPhone": {"iPhone"}}
+
+
+def allowed_platforms(module):
+    return MODULE_TO_PLATFORM.get(module) or ({"Web"} if "后台" in module else None)
 
 # 首次发现版本号前缀 → 应用端
 VERSION_PREFIX_TO_PLATFORM = {"Mac": "Mac", "IOS": "iPhone", "Web": "Web"}
@@ -239,9 +246,9 @@ def reporter_consistency(rec):
     """录入时就该填对的一致性问题，归提出人"""
     out = []
     module, platform = sel(rec, "模块"), sel(rec, "应用端")
-    want = MODULE_TO_PLATFORM.get(module) or ("Web" if "后台" in module else None)
-    if want and platform and platform != want:
-        out.append(f"模块「{module}」的应用端应该是 {want}，填成了 {platform}")
+    want = allowed_platforms(module)
+    if want and platform and platform not in want:
+        out.append(f"模块「{module}」的应用端应该是 {'/'.join(sorted(want))}，填成了 {platform}")
     version = sel(rec, "首次发现版本号")
     want2 = next((p for prefix, p in VERSION_PREFIX_TO_PLATFORM.items()
                   if version.startswith(prefix)), None)
@@ -360,11 +367,11 @@ def check_consistency(records):
     hits = []
     for r in records:
         module, platform = sel(r, "模块"), sel(r, "应用端")
-        want = MODULE_TO_PLATFORM.get(module) or ("Web" if "后台" in module else None)
-        if want and platform and platform != want:
+        want = allowed_platforms(module)
+        if want and platform and platform not in want:
             hits.append(r)
     if hits:
-        out.append(("模块和应用端对不上（IM-Mac→Mac / IM-iPhone→iPhone / 后台类→Web）", hits))
+        out.append(("模块和应用端对不上（IM→Mac/iPhone/Mobile / 后台类→Web）", hits))
 
     # 首次发现版本号 ↔ 应用端
     hits = []

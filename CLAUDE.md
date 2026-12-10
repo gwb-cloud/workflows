@@ -372,7 +372,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 「模块」是单选，选项动态引用「模块分工表」的「模块」列（19 个）。整列丢了就这么补：
 
 1. **一级模块 + 应用端（取第一个）→ 模块**：这套映射是 11-06 从当时已填的 1333 行反推的，
-   每个组合都只对应一个模块，无歧义。IM 类按端分到 `IM-Mac` / `IM-iPhone`，`周报`→`汇报`，
+   每个组合都只对应一个模块，无歧义。IM 类按端分到 `IM-Mac` / `IM-iPhone`（12-10 起都写 `IM`），`周报`→`汇报`，
    `AI`→`AI 汇报`，`假勤系统`/`CoreHR`→`假勤`，`OPS后台`→`OPS管理后台`，其余同名。
 2. **整体框架/全局UI/多语言/外部联系人 等没出现过的组合**：客户端侧问题归对应端的 IM 模块。
 3. **一级模块为空的**（11-06 之后新录的基本都空，一级模块准备废弃没人填）：
@@ -381,6 +381,23 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 12-10 回填结果：1691 行，老映射 1521 + 老补充规则 12 + 空间专项 123 + 逐条判定 35，
 问题负责人 lookup 全部取到值。
+
+⚠️ **同一天模块分工表把 `IM-Mac` / `IM-iPhone` 合并成了 `IM`**（负责人 爱德 Lexia 张梦成）。
+问题池的「模块分工表」是 wiki 原始表的**同步表**，wiki 一改这边就跟着变：`IM-Mac` 选项被改名成 `IM`，
+原来挂 `IM-iPhone` 的 313 行 lookup 直接变空，已手工改成 `IM`。所以上面的映射里
+IM-Mac / IM-iPhone 现在都写 `IM`。**wiki 模块分工表改名/合并模块之后，回来查一遍问题池「问题负责人」有没有空的。**
+
+### wiki 二级模块分工表的「一级模块」= 模块分工表的「模块」（12-10 对齐）
+
+wiki `WQuibkx83aG2Q1see3LcAfZynZb`：`tblquZjGWGVlsRJ9` 模块分工表的「模块」是母表，
+`tblhFgGHktBCOlp2` 二级模块分工表的「一级模块」每行都要取母表里的名字，**颜色也要一样**——
+两边会被汇到同一个选项列表里，同名不同色会变成两个选项。
+
+- 改法：bitable/v1 带 option id 改名+改色（改名会自动带着所有行一起变，不用逐行写），
+  颜色整数从母表 v1 读。改之前的字段定义备份过（`backup_一级模块_v1.json`，在当时的 scratchpad）。
+- 12-10 映射：官网与帮助中心→官网和帮助中心、周报→汇报、招聘→招聘ATS、OPS后台→OPS管理后台、
+  假勤系统/CoreHR→假勤、多语言/国际化/独立打开窗口→IM、AI周报 那行→AI 汇报。
+- 母表里 **安全审计、OKR 没有任何二级模块行**。一级模块还留着 24 个没人用的旧选项（IM会话列表 等）。
 
 ### 「已进 Sprint 但没配人/没排期」两边都报
 
@@ -632,7 +649,7 @@ open_id 用 `lark-cli contact +search-user --query <姓名> --as user` 查。
 | 规则 |
 | --- |
 | 处理状态 = 已修复 → 负责人验证 应为「已验证」 |
-| 模块 = IM-Mac → 应用端 = Mac；IM-iPhone → iPhone；带「后台」字样的模块 → Web |
+| 模块 = IM → 应用端 ∈ Mac/iPhone/Mobile（2026-12-10 IM-Mac/IM-iPhone 合并成 IM 后只能判「不是 Web」）；带「后台」字样的模块 → Web |
 | 首次发现版本号前缀 Mac*/IOS*/Web* → 应用端 分别为 Mac/iPhone/Web |
 | 技术负责人在 `beehive_people.DEPARTED` 里，但问题还没修完（等于无人认领） |
 
