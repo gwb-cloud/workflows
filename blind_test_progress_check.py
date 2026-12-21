@@ -38,6 +38,7 @@ def save_state(state):
 # 周六周日不发进度提醒（.yml 的 cron 已经限定周一到周五，这里再兜一层，
 # 防止 GitHub Actions 延迟跨天把周五的任务拖到周六才跑）。手动触发时传 FORCE_SEND=true 可强制发送
 FORCE_SEND = os.environ.get("FORCE_SEND", "").strip().lower() == "true"
+LATE_FRIDAY_CUTOFF_HOUR = 18
 
 FEISHU_APP_ID = os.environ["FEISHU_APP_ID_CLI"]
 FEISHU_APP_SECRET = os.environ["FEISHU_APP_SECRET_CLI"]
@@ -253,7 +254,14 @@ def send_to_beehive(text):
 def main():
     global BLIND_TEST_APP_TOKEN
     now = datetime.now(BEIJING_TZ)
-    if now.weekday() >= 5 and not FORCE_SEND:
+    # GitHub 定时任务经常晚跑 5~17 小时：周五 19 点的任务拖到周六凌晨/上午才跑，
+    # 以前一律按"周六"跳过，等于每周五的提醒都丢了（2026-12-12、12-19 都是这样）。
+    # 周六 18 点前跑到的，当成周五那次迟到的提醒照发。
+    late_friday = now.weekday() == 5 and now.hour < LATE_FRIDAY_CUTOFF_HOUR
+    if late_friday:
+        print(f"北京时间 {now:%Y-%m-%d %H:%M} 才跑到，按周五那次迟到的提醒处理")
+        now -= timedelta(days=1)   # 月份、本月第几天都按周五算；否则 1 月 1 日周六会去读 1 月的表
+    if now.weekday() >= 5 and not late_friday and not FORCE_SEND:
         print(f"今天是{'周六' if now.weekday() == 5 else '周日'}（北京时间 {now:%Y-%m-%d %H:%M}），跳过进度提醒。"
               f"需要强制发送时，手动触发并把 force_send 设为 true")
         return
@@ -400,9 +408,19 @@ def main():
             merged.setdefault(u["record_id"], {}).update(u["fields"])
         backfill_updates = [{"record_id": rid, "fields": f} for rid, f in merged.items()]
 
-    if backfill_updates:
-        written = batch_update(token, BLIND_TEST_APP_TOKEN, table_id, backfill_updates)
-        print(f"已把 {written} 条抽检结果回填到基础验收结果列")
+    # 回填写表失败不能挡住播报：2026-12-15~17 应用对 M12 只有「可阅读」权限，
+    # 写表报 91403 Forbidden，异常一抛整条提醒就没发，连续几天群里没消息也没人发现。
+    if backfill_updates and DRY_RUN:
+        print(f"== DRY RUN == 有 {len(backfill_updates)} 条抽检结果待回填，不写表")
+    elif backfill_updates:
+        try:
+            written = batch_update(token, BLIND_TEST_APP_TOKEN, table_id, backfill_updates)
+            print(f"已把 {written} 条抽检结果回填到基础验收结果列")
+        except RuntimeError as e:
+            print(f"⚠️ 回填失败，提醒照发：{e}")
+            hint = "（飞书应用对当月表没有编辑权限）" if "91403" in str(e) else ""
+            lines.append(f"\n⚠️ 有 {len(backfill_updates)} 条各轮发版的结果没能回填到总验收列{hint}，"
+                         f"上面的进度可能偏低")
 
     text = "\n".join(lines)
     # 有要 @ 的人就走 beehive_people 那套（它负责把正文的 @ 和 atUsersInfo 对齐）；

@@ -2,7 +2,7 @@ name: 盲测完成情况校验
 
 on:
   schedule:
-    - cron: '0 11 * * 1-5'   # UTC 11点 = 北京时间晚上19点，周一到周五（周末不发）
+    - cron: '7 11 * * 1-5'   # UTC 11:07 = 北京时间 19:07，周一到周五。避开整点：GitHub 整点任务最拥挤、最容易被拖延
   workflow_dispatch:
     inputs:
       dry_run:
